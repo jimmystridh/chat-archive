@@ -1,0 +1,28 @@
+[package]
+name = "chat-archive-gui"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Desktop browser for a chat archive, built with Rune"
+
+[[bin]]
+name = "chat-archive-desktop"
+path = "src/main.rs"
+
+[dependencies]
+chat-archive-lib = { path = "../chat-archive-lib" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43", features = ["markdown"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+chrono = "0.4"
+dirs = "5.0"
+notify = "6"
+png = "0.18"
+serde_json = "1.0"
+tempfile = "3.12"
+
+# Semantic search needs a prebuilt ONNX Runtime, which exists only for these
+# targets; build.rs turns on `cfg(semantic)` for the same ones, and elsewhere
+# the app says it isn't available in this build.
+[target.'cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
+chat-archive-lib = { path = "../chat-archive-lib", features = ["semantic"] }
