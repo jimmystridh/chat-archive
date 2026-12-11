@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/chat-archive-lib"]
+members = ["crates/chat-archive-lib", "crates/chat-archive-cli"]
 resolver = "3"
 
 [workspace.package]
