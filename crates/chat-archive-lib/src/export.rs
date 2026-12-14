@@ -31,6 +31,8 @@ pub struct Export {
     pub files: FileIndex,
     /// When the Source made the Export, if a manifest says so.
     pub created_at: Option<DateTime<Utc>>,
+    /// The original names of attachments newer ChatGPT exports store as `<asset id>.dat`.
+    stored_asset_names: BTreeMap<String, String>,
 }
 
 impl Export {
@@ -39,6 +41,7 @@ impl Export {
         for (path, relative) in input_files(paths)? {
             export.read_file(&path, relative)?;
         }
+        export.files.name_stored_assets(&export.stored_asset_names);
         Ok(export)
     }
 
@@ -150,6 +153,13 @@ impl Export {
         let parse = || -> Result<Value> { serde_json::from_slice(bytes).map_err(json_error(name)) };
         match (parent, file) {
             (_, "conversations.json") => self.conversations.extend(as_list(parse()?)),
+            (_, shard) if is_conversations_shard(shard) => {
+                self.conversations.extend(as_list(parse()?))
+            }
+            (_, "conversation_asset_file_names.json") => {
+                self.stored_asset_names =
+                    serde_json::from_value(parse()?).map_err(json_error(name))?
+            }
             (_, "projects.json") => self.projects.extend(as_list(parse()?)),
             (_, "memories.json") => self.memories.extend(as_list(parse()?)),
             ("projects", _) => self.projects.push(parse()?),
@@ -166,6 +176,13 @@ impl Export {
         }
         Ok(())
     }
+}
+
+/// `conversations-000.json`, `conversations-001.json`, …: how newer ChatGPT exports split their conversations.
+fn is_conversations_shard(file: &str) -> bool {
+    file.strip_prefix("conversations-")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn as_list(value: Value) -> Vec<Value> {
@@ -283,5 +300,68 @@ mod tests {
         let export = Export::read(&[file]).unwrap();
 
         assert_eq!(export.source().unwrap(), Source::ChatGpt);
+    }
+
+    #[test]
+    fn reads_a_newer_chatgpt_export_with_split_conversations_and_dat_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("export.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+        let mut add = |name: &str, bytes: &[u8]| {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        };
+        add("file-Named0000000000001.dat", b"\xFF\xD8\xFFjpeg");
+        add("file_0000000000000000unnamed.dat", b"\x89PNG\r\n\x1a\n....");
+        add("file_0000000000000000unknown.dat", b"????????????????");
+        add(
+            "conversations-000.json",
+            json!([{"id": "a", "mapping": {}}]).to_string().as_bytes(),
+        );
+        add(
+            "conversations-001.json",
+            json!([{"id": "b", "mapping": {}}, {"id": "c", "mapping": {}}])
+                .to_string()
+                .as_bytes(),
+        );
+        add(
+            "conversation_asset_file_names.json",
+            json!({"file-Named0000000000001.dat": "Screenshot 2025-03-26.jpeg"})
+                .to_string()
+                .as_bytes(),
+        );
+        zip.finish().unwrap();
+
+        let export = Export::read(&[zip_path]).unwrap();
+
+        assert_eq!(export.conversations.len(), 3, "every shard is read");
+        assert_eq!(export.source().unwrap(), Source::ChatGpt);
+        let ids = [
+            "file-Named0000000000001".to_string(),
+            "file_0000000000000000unnamed".to_string(),
+            "file_0000000000000000unknown".to_string(),
+        ];
+        let planned = export.files.planned(&ids);
+        assert_eq!(
+            planned[&ids[0]],
+            "files/file-Named0000000000001/Screenshot 2025-03-26.jpeg"
+        );
+        assert_eq!(
+            planned[&ids[1]], "files/file_0000000000000000unnamed/file_0000000000000000unnamed.png",
+            "an unnamed image gets the extension its bytes show"
+        );
+        assert_eq!(
+            planned[&ids[2]],
+            "files/file_0000000000000000unknown/file_0000000000000000unknown.dat"
+        );
+    }
+
+    #[test]
+    fn only_numbered_conversation_files_are_shards() {
+        assert!(is_conversations_shard("conversations-000.json"));
+        assert!(!is_conversations_shard("conversations-.json"));
+        assert!(!is_conversations_shard("conversations-final.json"));
+        assert!(!is_conversations_shard("conversation_summaries.json"));
     }
 }

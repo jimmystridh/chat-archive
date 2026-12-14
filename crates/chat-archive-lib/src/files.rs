@@ -14,6 +14,22 @@ pub const FILES_DIR: &str = "files";
 const MIN_TOKEN_CHARS: usize = 12;
 /// What an old download script left where an image could not be fetched.
 const MISSING_MARKER: &str = "not_found";
+const STORED_ASSET_SUFFIX: &str = ".dat";
+const SNIFF_BYTES: usize = 16;
+
+fn sniff_extension(prefix: &[u8]) -> Option<&'static str> {
+    let riff_kind = prefix.get(8..12);
+    match prefix {
+        [0x89, b'P', b'N', b'G', ..] => Some("png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
+        [b'%', b'P', b'D', b'F', ..] => Some("pdf"),
+        [b'R', b'I', b'F', b'F', ..] if riff_kind == Some(b"WEBP") => Some("webp"),
+        [b'R', b'I', b'F', b'F', ..] if riff_kind == Some(b"WAVE") => Some("wav"),
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some("mp4"),
+        _ => None,
+    }
+}
 
 /// The asset ids (`file-…` / `file_…`) mentioned in a pointer or a path.
 pub fn asset_tokens(text: &str) -> Vec<String> {
@@ -52,8 +68,23 @@ pub struct FileRef {
 
 impl FileRef {
     fn read(&self) -> Result<Vec<u8>> {
+        self.read_up_to(u64::MAX)
+    }
+
+    fn read_prefix(&self, length: usize) -> Result<Vec<u8>> {
+        self.read_up_to(length as u64)
+    }
+
+    fn read_up_to(&self, limit: u64) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
         match &self.location {
-            Location::Disk(path) => fs::read(path).at(path),
+            Location::Disk(path) => {
+                fs::File::open(path)
+                    .at(path)?
+                    .take(limit)
+                    .read_to_end(&mut bytes)
+                    .at(path)?;
+            }
             Location::Zip { zip, entry } => {
                 let zip_error = |source| Error::Zip {
                     path: zip.clone(),
@@ -61,12 +92,11 @@ impl FileRef {
                 };
                 let file = fs::File::open(zip).at(zip)?;
                 let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
-                let mut entry = archive.by_name(entry).map_err(zip_error)?;
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes).at(zip)?;
-                Ok(bytes)
+                let entry = archive.by_name(entry).map_err(zip_error)?;
+                entry.take(limit).read_to_end(&mut bytes).at(zip)?;
             }
         }
+        Ok(bytes)
     }
 }
 
@@ -88,6 +118,23 @@ impl FileIndex {
                 name: name.to_string(),
                 location: location.clone(),
             });
+        }
+    }
+
+    /// Gives attachments stored as `<asset id>.dat` their original name from
+    /// `names`, or else an extension recognised from their first bytes.
+    pub fn name_stored_assets(&mut self, names: &BTreeMap<String, String>) {
+        for file in self.by_token.values_mut() {
+            let Some(stem) = file.name.strip_suffix(STORED_ASSET_SUFFIX) else {
+                continue;
+            };
+            let named = names.get(&file.name).cloned().or_else(|| {
+                let prefix = file.read_prefix(SNIFF_BYTES).ok()?;
+                Some(format!("{stem}.{}", sniff_extension(&prefix)?))
+            });
+            if let Some(name) = named {
+                file.name = name;
+            }
         }
     }
 
