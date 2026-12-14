@@ -11,6 +11,7 @@ pub mod hybrid;
 pub mod index;
 pub mod model;
 pub mod passages;
+pub mod themes;
 pub mod worker;
 
 use std::fs;
@@ -21,6 +22,7 @@ pub use embedder::{E5Embedder, Embedder, WordHashEmbedder};
 pub use hybrid::{Meaning, SearchMode};
 pub use index::{SemanticHit, SemanticIndex, SemanticStats};
 pub use model::{DownloadProgress, Installed};
+pub use themes::{ConversationVector, Member, Theme};
 pub use worker::{SemanticEvent, SemanticHandles, SemanticRequest, SemanticWorker, SharedEmbedder};
 
 use crate::archive::Archive;

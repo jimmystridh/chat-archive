@@ -284,6 +284,50 @@ impl SemanticIndex {
         self.nearest(&centroid, Some(doc), limit, &|_, _| true)
     }
 
+    /// Where each embedded Conversation sits in meaning: the mean of its
+    /// Passage vectors, normalised, in a stable order.
+    pub fn conversation_vectors(&self) -> Result<Vec<super::ConversationVector>> {
+        let vectors = self.vectors()?;
+        let mut sums: HashMap<i64, Vec<f32>> = HashMap::new();
+        for (at, row) in vectors.rows.iter().enumerate() {
+            let sum = sums
+                .entry(row.doc)
+                .or_insert_with(|| vec![0.0; vectors.dimensions]);
+            for (total, value) in sum.iter_mut().zip(vectors.row(at)) {
+                *total += *value as f32 * row.scale;
+            }
+        }
+        let conn = self.conn.lock().expect("semantic index");
+        let mut stmt = conn
+            .prepare("SELECT doc, source, id FROM conversations ORDER BY source, id")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sql)?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (doc, source, id) = row.map_err(sql)?;
+            let (Some(source), Some(sum)) = (source_named(&source), sums.remove(&doc)) else {
+                continue;
+            };
+            if sum.iter().all(|value| *value == 0.0) {
+                continue;
+            }
+            found.push(super::ConversationVector {
+                source,
+                id,
+                vector: super::embedder::normalize(sum),
+            });
+        }
+        Ok(found)
+    }
+
     /// Whether the Conversation has been embedded in its current state.
     pub fn contains(&self, source: Source, id: &str) -> Result<bool> {
         Ok(self.doc(source, id)?.is_some())

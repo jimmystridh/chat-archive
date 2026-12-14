@@ -24,6 +24,7 @@ pub use error::{Error, Result};
 pub use import::{Counts, ImportReport, import, load_thread, rerender};
 pub use labels::{Label, LabelBook, LabelColor, Labels, label_name};
 pub use meta::{Kind, Meta, Source};
+pub use naming::short_id;
 pub use search::{FoundBy, IndexProgress, SearchHit, SearchIndex, SyncStats};
 #[cfg(feature = "semantic")]
 pub use semantic::{
