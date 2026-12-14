@@ -1,20 +1,38 @@
-use anyhow::{Context, Result};
+mod corpus;
+mod output;
+mod select;
+
+use anyhow::{Context, Result, bail};
 use chat_archive_lib::{
-    Archive, Counts, FoundBy, IndexProgress, Kind, SearchHit, SearchIndex, Source, Stored, import,
-    rerender,
+    Archive, Counts, FoundBy, IndexProgress, Kind, Role, SearchHit, SearchIndex, Source, Stored,
+    import, label_name, load_thread, rerender, short_id,
 };
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use output::{DateKind, Format, print_json};
+use select::{Filter, Marks, Resolver};
 
 #[derive(Parser)]
-#[command(name = "ca", about = "Keep an archive of your AI chat conversations")]
+#[command(
+    name = "ca",
+    version,
+    about = "Keep an archive of your AI chat conversations",
+    after_help = "Conversations are named by the short id that starts each line of `ca list`, \
+                  `ca search` and `ca themes`, by full id, or by folder. Commands that take \
+                  several accept `-` to read them from stdin, so listings can be piped in."
+)]
 struct Cli {
     /// The Archive folder.
     /// Defaults to $CHAT_ARCHIVE, then the folder chosen in the desktop app.
     #[arg(long, short, global = true, env = "CHAT_ARCHIVE")]
     archive: Option<PathBuf>,
+    /// Lines for people, or JSON for scripts and agents.
+    #[arg(long, short = 'f', global = true, value_enum, default_value_t = Format::Text)]
+    format: Format,
     #[command(subcommand)]
     command: Command,
 }
@@ -28,6 +46,49 @@ enum Command {
         /// Give every Conversation in the Export this Label (repeatable).
         #[arg(long = "label", short = 'l')]
         labels: Vec<String>,
+    },
+    /// List Conversations, most recent first.
+    List {
+        #[command(flatten)]
+        filter: Filter,
+        /// Which date to sort by and show.
+        #[arg(long, value_enum, default_value_t = DateKind::Updated)]
+        by: DateKind,
+        /// Oldest first.
+        #[arg(long)]
+        reverse: bool,
+        /// At most this many; 0 lists all.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Print a Conversation: its Readable copy, or its messages as JSON.
+    Show {
+        conversation: String,
+        /// Only the user's own messages.
+        #[arg(long)]
+        user_only: bool,
+    },
+    /// Star Conversations.
+    Star {
+        #[arg(required = true)]
+        conversations: Vec<String>,
+    },
+    /// Remove the star from Conversations.
+    Unstar {
+        #[arg(required = true)]
+        conversations: Vec<String>,
+    },
+    /// Give Conversations a Label, creating the Label if needed.
+    Label {
+        label: String,
+        #[arg(required = true)]
+        conversations: Vec<String>,
+    },
+    /// Take a Label away from Conversations.
+    Unlabel {
+        label: String,
+        #[arg(required = true)]
+        conversations: Vec<String>,
     },
     /// List the Labels and how many Conversations have each.
     Labels,
@@ -45,6 +106,49 @@ enum Command {
         meaning: bool,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[command(flatten)]
+        filter: Filter,
+    },
+    /// Conversations closest in meaning to one (needs `ca semantic on`).
+    Similar {
+        conversation: String,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Group Conversations into Themes by meaning, largest first (needs `ca semantic on`).
+    /// The same Conversations and --count give the same Themes.
+    Themes {
+        #[command(flatten)]
+        filter: Filter,
+        /// How many Themes; by default about one per hundred Conversations.
+        #[arg(long)]
+        count: Option<usize>,
+        /// Conversations shown per Theme, closest to its centre first; 0 shows all.
+        #[arg(long, default_value_t = 8)]
+        examples: usize,
+        /// Only this Theme, with every Conversation in it.
+        #[arg(long)]
+        theme: Option<usize>,
+    },
+    /// Write Conversations, oldest first, as plain-text batches sized for one
+    /// agent each, plus an index.json; for analysing a whole history.
+    Corpus {
+        /// Only these Conversations (`-` reads them from stdin); otherwise every one the filters let through.
+        conversations: Vec<String>,
+        #[command(flatten)]
+        filter: Filter,
+        /// The folder to write into; an earlier corpus there is replaced.
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        /// Only the user's own messages: what they asked and thought, at a fraction of the size.
+        #[arg(long)]
+        user_only: bool,
+        /// Characters per batch (about four per token).
+        #[arg(long, default_value_t = 150_000)]
+        batch_chars: usize,
+        /// Longer messages are cut to this many characters.
+        #[arg(long, default_value_t = 2_000)]
+        message_chars: usize,
     },
     /// Semantic search: show its state, or turn it on, off, or rebuild it.
     Semantic {
@@ -52,7 +156,11 @@ enum Command {
         change: Option<SemanticChange>,
     },
     /// Show what the Archive holds.
-    Stats,
+    Stats {
+        /// Count Conversations per month or year instead.
+        #[arg(long, value_enum)]
+        by: Option<Period>,
+    },
     /// Regenerate every Readable copy from its raw data.
     Render,
 }
@@ -66,6 +174,12 @@ enum SemanticChange {
     Off,
     /// Forget every embedded Conversation and embed them all again.
     Rebuild,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Period {
+    Month,
+    Year,
 }
 
 /// Which searches `ca search` runs.
@@ -83,109 +197,84 @@ struct Found {
     hint: Option<String>,
 }
 
+/// Accepts the Conversations a command may return, by Source and id.
+type Keep<'a> = &'a dyn Fn(Source, &str) -> bool;
+
+/// A Conversation in a result, with how well it matched.
+type Scored = (Source, String, f32);
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let root = cli.archive.or_else(configured_archive).context(
         "no archive given: pass --archive <folder>, set CHAT_ARCHIVE, or choose one in the desktop app",
     )?;
+    let format = cli.format;
     match cli.command {
-        Command::Import { paths, labels } => {
-            let mut archive = Archive::create(&root)?;
-            let report = import(&mut archive, &paths, chrono::Utc::now())?;
-            println!(
-                "Imported a {} export; original files kept in {} ({} new).",
-                report.source,
-                report.exports_dir.display(),
-                report.originals_copied
-            );
-            print_counts("Conversations", &report.conversations);
-            print_counts("Design chats", &report.design_chats);
-            print_counts("Claude projects", &report.projects);
-            print_counts("Memories", &report.memories);
-            if report.attachments_copied > 0 {
-                println!(
-                    "  Images and attachments copied: {}",
-                    report.attachments_copied
-                );
-            }
-            for label in &labels {
-                let added = archive
-                    .labels()
-                    .add_to_all(&report.conversation_ids, label)?;
-                println!("  Labelled {added} conversations “{label}”.");
-            }
-        }
-        Command::Stats => {
-            let archive = Archive::open(&root)?;
-            let mut groups: BTreeMap<(Source, Kind), Vec<chat_archive_lib::Meta>> = BTreeMap::new();
-            for stored in archive.conversations()? {
-                groups
-                    .entry((stored.meta.source, stored.meta.kind))
-                    .or_default()
-                    .push(stored.meta);
-            }
-            if groups.is_empty() {
-                println!("The archive is empty.");
-            }
-            for ((source, kind), metas) in groups {
-                let first = metas.iter().map(|m| m.created_at).min().expect("non-empty");
-                let last = metas.iter().map(|m| m.updated_at).max().expect("non-empty");
-                let messages: usize = metas.iter().map(|m| m.message_count).sum();
-                println!(
-                    "{source} {}: {} ({messages} messages), {} – {}",
-                    kind.dir_name().replace('-', " "),
-                    metas.len(),
-                    first.format("%Y-%m-%d"),
-                    last.format("%Y-%m-%d")
-                );
-            }
-        }
-        Command::Labels => {
-            let archive = Archive::open(&root)?;
-            let book = archive.labels().read();
-            if book.labels().is_empty() {
-                println!("No labels yet.");
-            }
-            for label in book.labels() {
-                println!(
-                    "{} ({}): {}",
-                    label.name,
-                    label.color.name(),
-                    book.count(&label.name)
-                );
-            }
-        }
+        Command::Import { paths, labels } => import_export(&root, &paths, &labels),
+        Command::List {
+            filter,
+            by,
+            reverse,
+            limit,
+        } => list(&root, format, &filter, by, reverse, limit),
+        Command::Show {
+            conversation,
+            user_only,
+        } => show(&root, format, &conversation, user_only),
+        Command::Star { conversations } => star(&root, &conversations, true),
+        Command::Unstar { conversations } => star(&root, &conversations, false),
+        Command::Label {
+            label,
+            conversations,
+        } => set_label(&root, &label, &conversations, true),
+        Command::Unlabel {
+            label,
+            conversations,
+        } => set_label(&root, &label, &conversations, false),
+        Command::Labels => labels(&root, format),
         Command::Search {
             query,
             exact,
             meaning,
             limit,
+            filter,
         } => {
-            let archive = Archive::open(&root)?;
-            let conversations = archive.conversations()?;
-            let index = SearchIndex::open_for(&archive)?;
-            let line = ProgressLine::default();
-            index.sync(&conversations, |progress| line.show("Indexing", progress))?;
             let mode = match (exact, meaning) {
                 (true, _) => Mode::Words,
                 (_, true) => Mode::Meaning,
                 _ => Mode::Both,
             };
-            let found = meaning::search(
-                &archive,
-                &conversations,
-                &index,
-                &query.join(" "),
-                mode,
-                limit,
-                &|progress| line.show("Embedding conversations", progress),
-            )?;
-            line.finish();
-            print_hits(&conversations, &found.hits);
-            if let Some(hint) = found.hint {
-                eprintln!("{hint}");
-            }
+            search(&root, format, &query.join(" "), mode, limit, &filter)
         }
+        Command::Similar {
+            conversation,
+            limit,
+        } => similar(&root, format, &conversation, limit),
+        Command::Themes {
+            filter,
+            count,
+            examples,
+            theme,
+        } => print_themes(&root, format, &filter, count, examples, theme),
+        Command::Corpus {
+            conversations,
+            filter,
+            out,
+            user_only,
+            batch_chars,
+            message_chars,
+        } => write_corpus(
+            &root,
+            format,
+            &conversations,
+            &filter,
+            &out,
+            corpus::Shape {
+                user_only,
+                batch_chars,
+                message_chars,
+            },
+        ),
         Command::Semantic { change } => {
             let archive = Archive::open(&root)?;
             let conversations = archive.conversations()?;
@@ -206,10 +295,681 @@ fn main() -> Result<()> {
             )?;
             line.finish();
             println!("{report}");
+            Ok(())
         }
+        Command::Stats { by } => stats(&root, format, by),
         Command::Render => {
             let archive = Archive::open(&root)?;
             println!("Regenerated {} readable copies.", rerender(&archive)?);
+            Ok(())
+        }
+    }
+}
+
+/// The Archive with its Conversations, Stars and Labels, read once.
+struct Opened {
+    archive: Archive,
+    conversations: Vec<Stored>,
+    marks: Marks,
+}
+
+impl Opened {
+    fn new(root: &Path) -> Result<Self> {
+        let archive = Archive::open(root)?;
+        let conversations = archive.conversations()?;
+        let marks = Marks::read(&archive);
+        Ok(Opened {
+            archive,
+            conversations,
+            marks,
+        })
+    }
+
+    fn by_key(&self) -> HashMap<(Source, &str), &Stored> {
+        self.conversations
+            .iter()
+            .map(|stored| ((stored.meta.source, stored.meta.id.as_str()), stored))
+            .collect()
+    }
+
+    /// The Conversations `filter` lets through, as keys.
+    fn accepted(&self, filter: &Filter) -> Result<HashSet<(Source, String)>> {
+        filter.check_labels(&self.marks)?;
+        Ok(self
+            .conversations
+            .iter()
+            .filter(|stored| filter.accepts(stored, &self.marks))
+            .map(|stored| (stored.meta.source, stored.meta.id.clone()))
+            .collect())
+    }
+}
+
+fn import_export(root: &Path, paths: &[PathBuf], labels: &[String]) -> Result<()> {
+    let mut archive = Archive::create(root)?;
+    let report = import(&mut archive, paths, chrono::Utc::now())?;
+    println!(
+        "Imported a {} export; original files kept in {} ({} new).",
+        report.source,
+        report.exports_dir.display(),
+        report.originals_copied
+    );
+    print_counts("Conversations", &report.conversations);
+    print_counts("Design chats", &report.design_chats);
+    print_counts("Claude projects", &report.projects);
+    print_counts("Memories", &report.memories);
+    if report.attachments_copied > 0 {
+        println!(
+            "  Images and attachments copied: {}",
+            report.attachments_copied
+        );
+    }
+    for label in labels {
+        let added = archive
+            .labels()
+            .add_to_all(&report.conversation_ids, label)?;
+        println!("  Labelled {added} conversations “{label}”.");
+    }
+    Ok(())
+}
+
+fn list(
+    root: &Path,
+    format: Format,
+    filter: &Filter,
+    by: DateKind,
+    reverse: bool,
+    limit: usize,
+) -> Result<()> {
+    let opened = Opened::new(root)?;
+    filter.check_labels(&opened.marks)?;
+    let mut chosen: Vec<&Stored> = opened
+        .conversations
+        .iter()
+        .filter(|stored| filter.accepts(stored, &opened.marks))
+        .collect();
+    chosen.sort_by_key(|stored| {
+        std::cmp::Reverse(match by {
+            DateKind::Created => stored.meta.created_at,
+            DateKind::Updated => stored.meta.updated_at,
+        })
+    });
+    if reverse {
+        chosen.reverse();
+    }
+    let total = chosen.len();
+    if limit > 0 {
+        chosen.truncate(limit);
+    }
+    match format {
+        Format::Json => print_json(&Value::Array(
+            chosen
+                .iter()
+                .map(|stored| output::conversation(stored, &opened.marks))
+                .collect(),
+        )),
+        Format::Text => {
+            for stored in &chosen {
+                println!("{}", output::line(stored, &opened.marks, by));
+            }
+            if total == 0 {
+                eprintln!("No conversations match.");
+            } else if chosen.len() < total {
+                eprintln!("Showing {} of {total}; --limit 0 lists all.", chosen.len());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn show(root: &Path, format: Format, reference: &str, user_only: bool) -> Result<()> {
+    let opened = Opened::new(root)?;
+    let stored = Resolver::new(&opened.conversations).resolve(reference)?;
+    if format == Format::Text && !user_only {
+        let readable = stored.readable_path();
+        print!(
+            "{}",
+            std::fs::read_to_string(&readable)
+                .with_context(|| format!("reading {}", readable.display()))?
+        );
+        return Ok(());
+    }
+    let (_, thread) = load_thread(stored)?;
+    let messages = thread.messages.iter().filter(|message| {
+        (!user_only || message.role == Role::User) && !message.text().trim().is_empty()
+    });
+    match format {
+        Format::Text => {
+            println!("# {}\n", stored.meta.title);
+            for message in messages {
+                let at = message
+                    .at
+                    .map(|at| format!(" · {}", at.format("%Y-%m-%d %H:%M")))
+                    .unwrap_or_default();
+                println!(
+                    "## {}{at}\n\n{}\n",
+                    message.role.speaker(stored.meta.source),
+                    message.text().trim()
+                );
+            }
+        }
+        Format::Json => {
+            let mut value = output::conversation(stored, &opened.marks);
+            value["summary"] = json!(thread.summary);
+            value["messages"] = messages
+                .map(|message| {
+                    json!({
+                        "role": match message.role {
+                            Role::User => "user",
+                            Role::Assistant => "assistant",
+                        },
+                        "at": message.at,
+                        "model": message.model,
+                        "text": message.text().trim(),
+                    })
+                })
+                .collect();
+            print_json(&value);
+        }
+    }
+    Ok(())
+}
+
+fn star(root: &Path, references: &[String], starred: bool) -> Result<()> {
+    let opened = Opened::new(root)?;
+    let chosen = Resolver::new(&opened.conversations).resolve_all(references)?;
+    let stars = opened.archive.stars();
+    let mut changed = 0;
+    for stored in &chosen {
+        if opened.marks.is_starred(stored) != starred {
+            stars.set(stored.meta.source, &stored.meta.id, starred)?;
+            changed += 1;
+        }
+    }
+    let verb = if starred { "Starred" } else { "Unstarred" };
+    println!(
+        "{verb} {changed} conversation{}{}.",
+        plural(changed),
+        unchanged_note(chosen.len() - changed)
+    );
+    Ok(())
+}
+
+fn set_label(root: &Path, label: &str, references: &[String], labelled: bool) -> Result<()> {
+    let name = label_name(label).context("a label needs a name")?;
+    let opened = Opened::new(root)?;
+    let chosen = Resolver::new(&opened.conversations).resolve_all(references)?;
+    let labels = opened.archive.labels();
+    let changed = if labelled {
+        let keys: Vec<(Source, String)> = chosen
+            .iter()
+            .map(|stored| (stored.meta.source, stored.meta.id.clone()))
+            .collect();
+        labels.add_to_all(&keys, &name)?
+    } else {
+        let mut removed = 0;
+        for stored in &chosen {
+            if opened
+                .marks
+                .labels
+                .has(stored.meta.source, &stored.meta.id, &name)
+            {
+                labels.set(stored.meta.source, &stored.meta.id, &name, false)?;
+                removed += 1;
+            }
+        }
+        removed
+    };
+    let verb = if labelled {
+        "Labelled"
+    } else {
+        "Took the label from"
+    };
+    println!(
+        "{verb} {changed} conversation{} “{name}”{}.",
+        plural(changed),
+        unchanged_note(chosen.len() - changed)
+    );
+    Ok(())
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+fn unchanged_note(unchanged: usize) -> String {
+    if unchanged == 0 {
+        String::new()
+    } else {
+        format!(" ({unchanged} already were)")
+    }
+}
+
+fn labels(root: &Path, format: Format) -> Result<()> {
+    let archive = Archive::open(root)?;
+    let book = archive.labels().read();
+    match format {
+        Format::Json => print_json(&Value::Array(
+            book.labels()
+                .iter()
+                .map(|label| {
+                    json!({
+                        "name": label.name,
+                        "color": label.color.name(),
+                        "conversations": book.count(&label.name),
+                    })
+                })
+                .collect(),
+        )),
+        Format::Text => {
+            if book.labels().is_empty() {
+                println!("No labels yet.");
+            }
+            for label in book.labels() {
+                println!(
+                    "{} ({}): {}",
+                    label.name,
+                    label.color.name(),
+                    book.count(&label.name)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn search(
+    root: &Path,
+    format: Format,
+    query: &str,
+    mode: Mode,
+    limit: usize,
+    filter: &Filter,
+) -> Result<()> {
+    let opened = Opened::new(root)?;
+    let accepted = (!filter.is_empty())
+        .then(|| opened.accepted(filter))
+        .transpose()?;
+    let keep_accepted = |source: Source, id: &str| {
+        accepted
+            .as_ref()
+            .is_some_and(|keys| keys.contains(&(source, id.to_string())))
+    };
+    let keep: Option<Keep<'_>> = accepted.is_some().then_some(&keep_accepted as Keep<'_>);
+    let index = SearchIndex::open_for(&opened.archive)?;
+    let line = ProgressLine::default();
+    index.sync(&opened.conversations, |progress| {
+        line.show("Indexing", progress)
+    })?;
+    let found = meaning::search(
+        &opened.archive,
+        &opened.conversations,
+        &index,
+        query,
+        mode,
+        limit,
+        keep,
+        &|progress| line.show("Embedding conversations", progress),
+    )?;
+    line.finish();
+    print_hits(&opened, format, &found.hits);
+    if let Some(hint) = found.hint {
+        eprintln!("{hint}");
+    }
+    Ok(())
+}
+
+fn print_hits(opened: &Opened, format: Format, hits: &[SearchHit]) {
+    let by_key = opened.by_key();
+    let found: Vec<(&Stored, &SearchHit)> = hits
+        .iter()
+        .filter_map(|hit| {
+            by_key
+                .get(&(hit.source, hit.id.as_str()))
+                .map(|stored| (*stored, hit))
+        })
+        .collect();
+    let found_by = |hit: &SearchHit| match hit.found_by {
+        FoundBy::Words => "words",
+        FoundBy::Meaning => "meaning",
+        FoundBy::Both => "both",
+    };
+    match format {
+        Format::Json => print_json(&Value::Array(
+            found
+                .iter()
+                .map(|(stored, hit)| {
+                    let mut value = output::conversation(stored, &opened.marks);
+                    value["found_by"] = json!(found_by(hit));
+                    value["snippet"] = json!(hit.snippet);
+                    value
+                })
+                .collect(),
+        )),
+        Format::Text => {
+            if found.is_empty() {
+                eprintln!("No matches.");
+            }
+            for (stored, hit) in found {
+                let suffix = match hit.found_by {
+                    FoundBy::Words => "",
+                    FoundBy::Meaning => "  · by meaning",
+                    FoundBy::Both => "  · words and meaning",
+                };
+                println!(
+                    "{}{suffix}",
+                    output::line(stored, &opened.marks, DateKind::Created)
+                );
+                println!("    {}", hit.snippet.replace('\n', " "));
+            }
+        }
+    }
+}
+
+fn similar(root: &Path, format: Format, reference: &str, limit: usize) -> Result<()> {
+    let opened = Opened::new(root)?;
+    let target = Resolver::new(&opened.conversations).resolve(reference)?;
+    let line = ProgressLine::default();
+    let found = meaning::similar(
+        &opened.archive,
+        &opened.conversations,
+        target,
+        limit,
+        &|progress| line.show("Embedding conversations", progress),
+    )?;
+    line.finish();
+    print_scored(&opened, format, &found);
+    Ok(())
+}
+
+fn print_scored(opened: &Opened, format: Format, scored: &[Scored]) {
+    let by_key = opened.by_key();
+    let found = scored.iter().filter_map(|(source, id, closeness)| {
+        by_key
+            .get(&(*source, id.as_str()))
+            .map(|stored| (*stored, *closeness))
+    });
+    match format {
+        Format::Json => print_json(&Value::Array(
+            found
+                .map(|(stored, closeness)| {
+                    let mut value = output::conversation(stored, &opened.marks);
+                    value["closeness"] = json!(rounded(closeness));
+                    value
+                })
+                .collect(),
+        )),
+        Format::Text => {
+            for (stored, closeness) in found {
+                println!(
+                    "{}  · {:.2}",
+                    output::line(stored, &opened.marks, DateKind::Created),
+                    closeness
+                );
+            }
+        }
+    }
+}
+
+fn rounded(value: f32) -> f64 {
+    (value as f64 * 1000.0).round() / 1000.0
+}
+
+fn print_themes(
+    root: &Path,
+    format: Format,
+    filter: &Filter,
+    count: Option<usize>,
+    examples: usize,
+    only: Option<usize>,
+) -> Result<()> {
+    let opened = Opened::new(root)?;
+    let accepted = opened.accepted(filter)?;
+    let line = ProgressLine::default();
+    let found = meaning::themes(
+        &opened.archive,
+        &opened.conversations,
+        &|source, id| accepted.contains(&(source, id.to_string())),
+        count,
+        &|progress| line.show("Embedding conversations", progress),
+    )?;
+    line.finish();
+    if let Some(only) = only
+        && (only == 0 || only > found.len())
+    {
+        bail!(
+            "there are {} themes; --theme takes 1 to {}",
+            found.len(),
+            found.len()
+        );
+    }
+    let by_key = opened.by_key();
+    let total: usize = found.iter().map(Vec::len).sum();
+    let mut json_themes = Vec::new();
+    for (at, theme) in found.iter().enumerate() {
+        let number = at + 1;
+        if only.is_some_and(|only| only != number) {
+            continue;
+        }
+        let members: Vec<(&Stored, f32)> = theme
+            .iter()
+            .filter_map(|(source, id, closeness)| {
+                by_key
+                    .get(&(*source, id.as_str()))
+                    .map(|stored| (*stored, *closeness))
+            })
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let first = members
+            .iter()
+            .map(|(s, _)| s.meta.created_at)
+            .min()
+            .expect("members");
+        let last = members
+            .iter()
+            .map(|(s, _)| s.meta.created_at)
+            .max()
+            .expect("members");
+        let mut sources: BTreeMap<Source, usize> = BTreeMap::new();
+        for (stored, _) in &members {
+            *sources.entry(stored.meta.source).or_default() += 1;
+        }
+        let shown = if only.is_some() || examples == 0 {
+            members.len()
+        } else {
+            examples.min(members.len())
+        };
+        match format {
+            Format::Json => json_themes.push(json!({
+                "theme": number,
+                "size": members.len(),
+                "first": first,
+                "last": last,
+                "sources": sources.iter().map(|(source, n)| (source.dir_name(), n)).collect::<BTreeMap<_, _>>(),
+                "conversations": members.iter().take(shown).map(|(stored, closeness)| json!({
+                    "id": stored.meta.id,
+                    "short_id": short_id(&stored.meta.id),
+                    "source": stored.meta.source,
+                    "title": stored.meta.title,
+                    "created_at": stored.meta.created_at,
+                    "closeness": rounded(*closeness),
+                })).collect::<Vec<_>>(),
+            })),
+            Format::Text => {
+                let sources: Vec<String> = sources
+                    .iter()
+                    .map(|(source, n)| format!("{source} {n}"))
+                    .collect();
+                println!(
+                    "# Theme {number} · {} conversations · {} – {} · {}",
+                    members.len(),
+                    first.format("%Y-%m"),
+                    last.format("%Y-%m"),
+                    sources.join(", ")
+                );
+                for (stored, _) in members.iter().take(shown) {
+                    println!(
+                        "{}",
+                        output::line(stored, &opened.marks, DateKind::Created)
+                    );
+                }
+                if shown < members.len() {
+                    println!(
+                        "# … {} more: ca themes --theme {number}",
+                        members.len() - shown
+                    );
+                }
+                println!();
+            }
+        }
+    }
+    if format == Format::Json {
+        print_json(&json!({
+            "conversations": total,
+            "themes": found.len(),
+            "shown": json_themes,
+        }));
+    } else if found.is_empty() {
+        eprintln!("No embedded conversations match.");
+    }
+    Ok(())
+}
+
+fn write_corpus(
+    root: &Path,
+    format: Format,
+    references: &[String],
+    filter: &Filter,
+    out: &Path,
+    shape: corpus::Shape,
+) -> Result<()> {
+    let opened = Opened::new(root)?;
+    filter.check_labels(&opened.marks)?;
+    let candidates: Vec<&Stored> = if references.is_empty() {
+        opened.conversations.iter().collect()
+    } else {
+        Resolver::new(&opened.conversations).resolve_all(references)?
+    };
+    let chosen: Vec<&Stored> = candidates
+        .into_iter()
+        .filter(|stored| filter.accepts(stored, &opened.marks))
+        .collect();
+    if chosen.is_empty() {
+        bail!("no conversations match");
+    }
+    let line = ProgressLine::default();
+    let written = corpus::write(out, &chosen, &opened.marks, shape, &|done, total| {
+        line.show("Writing", IndexProgress { done, total })
+    })?;
+    line.finish();
+    let tokens = written.chars / 4;
+    match format {
+        Format::Json => print_json(&json!({
+            "out": out,
+            "index": out.join(corpus::INDEX_FILE),
+            "batches": written.batches,
+            "conversations": written.conversations,
+            "chars": written.chars,
+            "approx_tokens": tokens,
+        })),
+        Format::Text => println!(
+            "Wrote {} conversations in {} batches ({} characters, about {} tokens) to {}; {} lists them.",
+            written.conversations,
+            written.batches,
+            written.chars,
+            tokens,
+            out.display(),
+            corpus::INDEX_FILE
+        ),
+    }
+    Ok(())
+}
+
+fn stats(root: &Path, format: Format, by: Option<Period>) -> Result<()> {
+    let archive = Archive::open(root)?;
+    let conversations = archive.conversations()?;
+    if let Some(period) = by {
+        let mut counts: BTreeMap<String, BTreeMap<Source, usize>> = BTreeMap::new();
+        for stored in &conversations {
+            let key = match period {
+                Period::Month => stored.meta.created_at.format("%Y-%m"),
+                Period::Year => stored.meta.created_at.format("%Y"),
+            }
+            .to_string();
+            *counts
+                .entry(key)
+                .or_default()
+                .entry(stored.meta.source)
+                .or_default() += 1;
+        }
+        match format {
+            Format::Json => print_json(&Value::Array(
+                counts
+                    .iter()
+                    .map(|(period, by_source)| {
+                        json!({
+                            "period": period,
+                            "total": by_source.values().sum::<usize>(),
+                            "sources": by_source.iter().map(|(s, n)| (s.dir_name(), n)).collect::<BTreeMap<_, _>>(),
+                        })
+                    })
+                    .collect(),
+            )),
+            Format::Text => {
+                for (period, by_source) in &counts {
+                    let parts: Vec<String> = by_source
+                        .iter()
+                        .map(|(source, n)| format!("{source} {n}"))
+                        .collect();
+                    println!(
+                        "{period}  {:>4}  {}",
+                        by_source.values().sum::<usize>(),
+                        parts.join(" · ")
+                    );
+                }
+            }
+        }
+        return Ok(());
+    }
+    let mut groups: BTreeMap<(Source, Kind), Vec<&chat_archive_lib::Meta>> = BTreeMap::new();
+    for stored in &conversations {
+        groups
+            .entry((stored.meta.source, stored.meta.kind))
+            .or_default()
+            .push(&stored.meta);
+    }
+    let summaries: Vec<Value> = groups
+        .iter()
+        .map(|((source, kind), metas)| {
+            json!({
+                "source": source,
+                "kind": kind,
+                "conversations": metas.len(),
+                "messages": metas.iter().map(|m| m.message_count).sum::<usize>(),
+                "first": metas.iter().map(|m| m.created_at).min(),
+                "last": metas.iter().map(|m| m.updated_at).max(),
+            })
+        })
+        .collect();
+    match format {
+        Format::Json => print_json(&Value::Array(summaries)),
+        Format::Text => {
+            if groups.is_empty() {
+                println!("The archive is empty.");
+            }
+            for ((source, kind), metas) in &groups {
+                let first = metas.iter().map(|m| m.created_at).min().expect("non-empty");
+                let last = metas.iter().map(|m| m.updated_at).max().expect("non-empty");
+                let messages: usize = metas.iter().map(|m| m.message_count).sum();
+                println!(
+                    "{source} {}: {} ({messages} messages), {} – {}",
+                    kind.dir_name().replace('-', " "),
+                    metas.len(),
+                    first.format("%Y-%m-%d"),
+                    last.format("%Y-%m-%d")
+                );
+            }
         }
     }
     Ok(())
@@ -236,39 +996,6 @@ impl ProgressLine {
     }
 }
 
-fn print_hits(conversations: &[Stored], hits: &[SearchHit]) {
-    let titles: std::collections::HashMap<(Source, &str), (&str, chrono::DateTime<chrono::Utc>)> =
-        conversations
-            .iter()
-            .map(|s| {
-                (
-                    (s.meta.source, s.meta.id.as_str()),
-                    (s.meta.title.as_str(), s.meta.created_at),
-                )
-            })
-            .collect();
-    if hits.is_empty() {
-        println!("No matches.");
-    }
-    for hit in hits {
-        let (title, created) = titles
-            .get(&(hit.source, hit.id.as_str()))
-            .copied()
-            .unwrap_or(("?", chrono::Utc::now()));
-        let found_by = match hit.found_by {
-            FoundBy::Words => "",
-            FoundBy::Meaning => " · by meaning",
-            FoundBy::Both => " · words and meaning",
-        };
-        println!(
-            "{} · {} · {title}{found_by}",
-            created.format("%Y-%m-%d"),
-            hit.source
-        );
-        println!("    {}", hit.snippet.replace('\n', " "));
-    }
-}
-
 fn megabytes(bytes: u64) -> String {
     format!("{} MB", (bytes + 500_000) / 1_000_000)
 }
@@ -285,17 +1012,18 @@ fn megabytes(bytes: u64) -> String {
 ))]
 mod meaning {
     use anyhow::{Result, bail};
-    use chat_archive_lib::semantic::{hybrid, model};
+    use chat_archive_lib::semantic::{hybrid, model, themes as grouping};
     use chat_archive_lib::{
-        Archive, IndexProgress, Installed, Meaning, SearchIndex, SearchMode, SemanticSearch,
-        SemanticStatus, Stored,
+        Archive, IndexProgress, Installed, Meaning, SearchIndex, SearchMode, SemanticIndex,
+        SemanticSearch, SemanticStatus, Stored,
     };
     use std::sync::atomic::AtomicBool;
 
-    use super::{Found, Mode, SemanticChange, megabytes};
+    use super::{Found, Keep, Mode, Scored, SemanticChange, megabytes};
 
     const TURN_ON: &str = "Semantic search is off; turn it on with `ca semantic on`";
 
+    #[allow(clippy::too_many_arguments)]
     pub fn search(
         archive: &Archive,
         conversations: &[Stored],
@@ -303,6 +1031,7 @@ mod meaning {
         query: &str,
         mode: Mode,
         limit: usize,
+        keep: Option<Keep<'_>>,
         embedding: &dyn Fn(IndexProgress),
     ) -> Result<Found> {
         search_with(
@@ -312,12 +1041,93 @@ mod meaning {
             query,
             mode,
             limit,
+            keep,
             embedding,
         )
     }
 
+    /// The Conversations closest in meaning to `target`, best first.
+    pub fn similar(
+        archive: &Archive,
+        conversations: &[Stored],
+        target: &Stored,
+        limit: usize,
+        embedding: &dyn Fn(IndexProgress),
+    ) -> Result<Vec<Scored>> {
+        let index = synced(
+            &SemanticSearch::for_archive(archive),
+            conversations,
+            embedding,
+        )?;
+        Ok(index
+            .similar(target.meta.source, &target.meta.id, limit)?
+            .into_iter()
+            .map(|hit| (hit.source, hit.id, hit.score))
+            .collect())
+    }
+
+    /// The Conversations `keep` accepts, grouped into Themes, largest first;
+    /// each Theme's Conversations closest to its centre first.
+    pub fn themes(
+        archive: &Archive,
+        conversations: &[Stored],
+        keep: Keep<'_>,
+        count: Option<usize>,
+        embedding: &dyn Fn(IndexProgress),
+    ) -> Result<Vec<Vec<Scored>>> {
+        let index = synced(
+            &SemanticSearch::for_archive(archive),
+            conversations,
+            embedding,
+        )?;
+        let vectors: Vec<_> = index
+            .conversation_vectors()?
+            .into_iter()
+            .filter(|vector| keep(vector.source, &vector.id))
+            .collect();
+        let count = count.unwrap_or_else(|| grouping::suggested_count(vectors.len()));
+        Ok(grouping::themes(&vectors, count)
+            .into_iter()
+            .map(|theme| {
+                theme
+                    .members
+                    .iter()
+                    .map(|member| {
+                        let vector = &vectors[member.index];
+                        (vector.source, vector.id.clone(), member.closeness)
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// The semantic index with every Conversation embedded in its current state.
+    fn synced(
+        semantic: &SemanticSearch,
+        conversations: &[Stored],
+        embedding: &dyn Fn(IndexProgress),
+    ) -> Result<SemanticIndex> {
+        if !semantic.is_on() {
+            bail!(TURN_ON);
+        }
+        let index = semantic.open_index()?;
+        let done = index.sync(
+            conversations,
+            semantic.load_embedder()?.as_mut(),
+            embedding,
+            &AtomicBool::new(false),
+        )?;
+        if done.is_none() {
+            eprintln!(
+                "The desktop app is embedding conversations right now; results cover those embedded so far."
+            );
+        }
+        Ok(index)
+    }
+
     /// Searches the word index and, when semantic search is on, the semantic
     /// index too, embedding new and changed Conversations first.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn search_with(
         semantic: &SemanticSearch,
         conversations: &[Stored],
@@ -325,6 +1135,7 @@ mod meaning {
         query: &str,
         mode: Mode,
         limit: usize,
+        keep: Option<Keep<'_>>,
         embedding: &dyn Fn(IndexProgress),
     ) -> Result<Found> {
         let meaning_on = semantic.is_on();
@@ -356,7 +1167,7 @@ mod meaning {
             embedder: embedder.as_mut(),
         });
         Ok(Found {
-            hits: hybrid::search(words, meaning, query, mode, limit, None)?,
+            hits: hybrid::search(words, meaning, query, mode, limit, keep)?,
             hint: (mode != SearchMode::Words && !meaning_on).then(|| {
                 "Tip: `ca semantic on` also finds conversations by meaning, in Swedish and English."
                     .to_string()
@@ -506,10 +1317,14 @@ mod meaning {
     use anyhow::{Result, bail};
     use chat_archive_lib::{Archive, IndexProgress, SearchIndex, Stored};
 
-    use super::{Found, Mode, SemanticChange};
+    use super::{Found, Keep, Mode, Scored, SemanticChange};
+
+    /// Word hits looked at when a filter narrows them afterwards.
+    const FILTERED_WORD_HITS: usize = 10_000;
 
     const UNAVAILABLE: &str = "Semantic search isn't available in this build of chat-archive";
 
+    #[allow(clippy::too_many_arguments)]
     pub fn search(
         _archive: &Archive,
         _conversations: &[Stored],
@@ -517,15 +1332,38 @@ mod meaning {
         query: &str,
         mode: Mode,
         limit: usize,
+        keep: Option<Keep<'_>>,
         _embedding: &dyn Fn(IndexProgress),
     ) -> Result<Found> {
         if mode == Mode::Meaning {
             bail!(UNAVAILABLE);
         }
-        Ok(Found {
-            hits: words.search(query, limit)?,
-            hint: None,
-        })
+        let mut hits = words.search(query, keep.map_or(limit, |_| FILTERED_WORD_HITS))?;
+        if let Some(keep) = keep {
+            hits.retain(|hit| keep(hit.source, &hit.id));
+        }
+        hits.truncate(limit);
+        Ok(Found { hits, hint: None })
+    }
+
+    pub fn similar(
+        _archive: &Archive,
+        _conversations: &[Stored],
+        _target: &Stored,
+        _limit: usize,
+        _embedding: &dyn Fn(IndexProgress),
+    ) -> Result<Vec<Scored>> {
+        bail!(UNAVAILABLE)
+    }
+
+    pub fn themes(
+        _archive: &Archive,
+        _conversations: &[Stored],
+        _keep: Keep<'_>,
+        _count: Option<usize>,
+        _embedding: &dyn Fn(IndexProgress),
+    ) -> Result<Vec<Vec<Scored>>> {
+        bail!(UNAVAILABLE)
     }
 
     pub fn semantic(
@@ -661,6 +1499,7 @@ mod tests {
                 query,
                 mode,
                 20,
+                None,
                 &|_| {},
             )
         }

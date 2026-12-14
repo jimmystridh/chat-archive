@@ -10,7 +10,25 @@ target/release/ca stats
 target/release/ca render                               # regenerate every conversation.md
 ```
 
-Importing is idempotent: the same Conversation is updated in place, never duplicated, and an older Export never overwrites newer data.
+Importing is idempotent: the same Conversation is updated in place, never duplicated, and an older Export never overwrites newer data. Newer ChatGPT exports (numbered `conversations-NNN.json` files and `.dat` attachments) are read as well.
+
+## Command line
+
+Every command takes `--format json` (`-f json`) for scripts and agents. Conversations are named by the short id that starts each line of `ca list`, `ca search` and `ca themes` (or by full id or folder), and commands taking several accept `-` to read them from stdin.
+
+```sh
+ca list --source chatgpt --since 2025-01-01 --label work --starred   # most recently active first
+ca show 9f2c41ab [--user-only]          # the Readable copy, or the user's messages
+ca search vlan switch [--exact|--meaning] [--since …]
+ca star 9f2c41ab   /  ca label trips 9f2c41ab   /  ca list --title gotland | ca label gotland -
+ca stats --by month
+ca semantic on                          # local embeddings; needed for the next two
+ca similar 9f2c41ab
+ca themes [--count 30] [--since 2026-01-01]   # groups Conversations by meaning
+ca corpus --out /tmp/corpus --user-only        # batches sized for one agent each, plus index.json
+```
+
+`ca themes` and `ca corpus` exist for analysing a whole history with an agent: map it with themes, then hand corpus batches to one reader each. The agent skill in [skills/chat-archive](skills/chat-archive/SKILL.md) describes the workflow; link it into `~/.claude/skills` (or `~/.agents/skills`) to use it.
 
 ## Desktop app
 
