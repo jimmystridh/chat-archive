@@ -1,10 +1,10 @@
 # Chat Archive
 
-A permanent, plain-folder archive of your conversations with Claude.ai and ChatGPT, meant to live in Google Drive. See [docs/FORMAT.md](docs/FORMAT.md) for the layout and [CONTEXT.md](CONTEXT.md) for the vocabulary.
+A permanent, plain-folder archive of your conversations with Claude.ai and ChatGPT, meant to sync through a personal cloud drive. See [docs/FORMAT.md](docs/FORMAT.md) for the layout, [CONTEXT.md](CONTEXT.md) for the vocabulary, [docs/history.md](docs/history.md) for where the data came from and what's planned, and [AGENTS.md](AGENTS.md) for working on the code.
 
 ```sh
 cargo build --release
-export CHAT_ARCHIVE="$HOME/Library/CloudStorage/GoogleDrive-<account>/My Drive/Chat Archive"
+export CHAT_ARCHIVE="$HOME/Documents/Chat Archive"          # or a folder in a personal cloud drive
 target/release/ca import ~/Downloads/claude-export     # a folder of zips + manifest, a zip, or conversations.json
 target/release/ca stats
 target/release/ca render                               # regenerate every conversation.md
