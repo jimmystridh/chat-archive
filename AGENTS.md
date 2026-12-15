@@ -77,4 +77,4 @@ Before every commit, all three must be clean: fmt, clippy with `-D warnings`, an
 
 - Rust 2021; the library has its own `Error`, the binaries use `anyhow`. Self-documenting names over comments. Tests sit in each file's `tests` module; the CLI tests run the built `ca` with `CHAT_ARCHIVE` and `HOME` pointed at temp dirs.
 - Conventional commits (subject of 50 characters or fewer, imperative). Commit only when the user asks.
-- The repo is on `main` with **no remote**. Creating one (private, if at all) needs the user's explicit approval.
+- `main` tracks `github.com/jimmystridh/chat-archive`, a **private** repo. Push only when the user asks, and check diffs for personal data first: no real conversation ids, titles or content in examples, tests or docs (use the demo data).

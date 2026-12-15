@@ -67,4 +67,3 @@ In the order proposed to the user:
 - Choose the personal cloud destination (above).
 - Rebuild and reinstall `Chat Archive.app`.
 - Theme numbers from `ca themes` change after every import or embedding run. Save a theme's members to a file before acting on them.
-- No remote repository. If wanted, a private GitHub repo, created only with the user's approval.
