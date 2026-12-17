@@ -2,7 +2,14 @@
 
 Keep every conversation you've had with **Claude.ai**, **ChatGPT** and **Gemini** in one permanent, plain-folder archive that you own. Browse, search and analyse it with a native macOS app, a command-line tool, or your coding agent.
 
-![Chat Archive showing a Claude conversation, with starred and labelled conversations in the sidebar](crates/chat-archive-gui/tests/golden/claude-light.png)
+![Chat Archive showing a Claude conversation with thinking and a tool call. The sidebar lists starred and labelled conversations from Claude, ChatGPT and Gemini, with a filter for each](crates/chat-archive-gui/tests/golden/claude-light.png)
+
+<p>
+  <img src="crates/chat-archive-gui/tests/golden/chatgpt-light.png" width="49%" alt="A ChatGPT conversation with a generated image shown inline">
+  <img src="crates/chat-archive-gui/tests/golden/gemini-dark.png" width="49%" alt="A Gemini conversation in the dark theme, with a table and an attached PDF">
+</p>
+
+The screenshots show the generated demo archive (`--demo`), not real conversations.
 
 ## Why
 
