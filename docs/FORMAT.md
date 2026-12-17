@@ -25,9 +25,13 @@ The Archive is a folder. Everything in it is plain JSON or Markdown, readable wi
   chatgpt/
     conversations/…                    same shape as claude/conversations, plus
       files/<asset id>/<name>          images and DALL·E generations the Conversation shows
+  gemini/
+    conversations/…                    same shape, plus
+      files/<file name>/<file name>    uploads and generated images, named as in the Takeout
   _exports/
     claude/2026-12-10/                 original export data files (JSON, zip, manifest), byte for byte,
     chatgpt/2023-12-26/                in the folder layout they arrived in
+    gemini/2026-12-10/
 ```
 
 ## Directory names
@@ -92,3 +96,16 @@ No Conversation is ever deleted by an Import.
 - A Conversation's id is its `conversation_id`, else its `id`.
 - `create_time` and `update_time` are seconds since 1970; values above 10^11 are read as milliseconds, which some browser extensions wrote.
 - The Readable copy follows `current_node` back to the root. Images are linked as `files/<asset id>/<name>` when the Export held them, and noted as not saved when it did not.
+
+## Gemini specifics
+
+Gemini's Export is a Google Takeout of "Gemini Apps" activity: `Takeout/My Activity/Gemini Apps/My Activity.html`, a page of activity entries, newest first, with uploaded and generated files beside it. It holds no conversation data as such, so the Archive builds it:
+
+- Each entry links to its chat (`https://gemini.google.com/app/<id>`); entries are grouped by that id, which is the Conversation's id.
+- A Canvas is logged without a link, so each Canvas is a Conversation of its own, with the id `canvas-<16 hex digits of sha256("<time, RFC 3339>\n<title>")>`.
+- Entries that link nowhere (feedback, settings) are not imported; they stay in the kept Export.
+- `conversation.json` is `{"id", "url", "activity": [...]}`: each entry's HTML exactly as the page had it, oldest first. There is no title; the first prompt's first line, cut to 80 characters, is used.
+- Times are read with the zone abbreviation the page writes (`3 Mar 2026, 14:05:09 CET`), taken literally: Takeout writes `CET` even for summer dates.
+- Takeout names an entry's files `<name>-<16 hex digits>.<ext>`, the digits being the same for all of one entry's files. Uploads are linked from the entry; files Gemini generated are found through those digits. When an entry uploaded nothing, Takeout does not say which file it generated, so the Readable copy notes the image as not found.
+- Google deletes Gemini activity after a while, so a newer Export may hold less than an older one. Gemini Conversations are therefore **joined** rather than replaced: an Import keeps every entry either copy has (matched by time, action and prompt), the later Export's copy winning where both hold one.
+- Exports are dated by the Takeout's name (`takeout-20260301T120000Z-…`). A zip is kept whole. From a loose folder, the page and every file not placed in a Conversation are kept.

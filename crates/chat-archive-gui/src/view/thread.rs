@@ -208,9 +208,14 @@ impl Ctx<'_> {
             (BlockKind::Image(_), Some(Part::Image { path, caption })) => {
                 self.image(path.as_deref(), caption.as_deref())
             }
-            (BlockKind::Attachment(_), Some(Part::Attachment { name, text: body })) => {
-                self.attachment(block, name, body.as_deref(), expanded)
-            }
+            (
+                BlockKind::Attachment(_),
+                Some(Part::Attachment {
+                    name,
+                    text: body,
+                    path,
+                }),
+            ) => self.attachment(block, name, body.as_deref(), path.as_deref(), expanded),
             (BlockKind::Notice(_), Some(Part::Notice(notice))) => {
                 row().w_full().justify_center().py(10.0).child(
                     text(notice.clone())
@@ -487,19 +492,31 @@ impl Ctx<'_> {
             .children(caption_el)
     }
 
-    fn attachment(&self, block: &Block, name: &str, body: Option<&str>, expanded: bool) -> El {
+    fn attachment(
+        &self,
+        block: &Block,
+        name: &str,
+        body: Option<&str>,
+        path: Option<&str>,
+        expanded: bool,
+    ) -> El {
         let k = self.k;
         let lead = icon(&icons::FILE_DOCUMENT, 14.0).color(k.c.icon_muted);
         let label = text(name.to_string())
             .font(k.ty.ui)
             .color(k.c.text_muted)
             .truncate();
-        let body = match body.map(str::trim_end) {
-            Some(body) if !body.is_empty() => text(clip_lines(body, OUTPUT_LINES))
+        let body = match (body.map(str::trim_end), path) {
+            (Some(body), _) if !body.is_empty() => text(clip_lines(body, OUTPUT_LINES))
                 .font(k.ty.ui)
                 .color(k.c.text_base)
                 .wrap()
                 .selectable(true),
+            (_, Some(path)) => markdown(
+                &format!("The file is saved with the conversation: [open it](<{path}>)."),
+                &block.key,
+                k,
+            ),
             _ => text("The export holds no text for this attachment.")
                 .font(k.ty.small)
                 .color(k.c.text_faint),

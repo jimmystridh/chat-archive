@@ -14,6 +14,7 @@ pub enum SourceArg {
     Claude,
     #[value(name = "chatgpt")]
     ChatGpt,
+    Gemini,
 }
 
 impl From<SourceArg> for Source {
@@ -21,6 +22,7 @@ impl From<SourceArg> for Source {
         match source {
             SourceArg::Claude => Source::Claude,
             SourceArg::ChatGpt => Source::ChatGpt,
+            SourceArg::Gemini => Source::Gemini,
         }
     }
 }

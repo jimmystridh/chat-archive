@@ -29,8 +29,12 @@ pub struct Export {
     pub originals: Vec<Original>,
     /// Images and other attachments, by asset id.
     pub files: FileIndex,
-    /// When the Source made the Export, if a manifest says so.
+    /// When the Source made the Export, if a manifest or the file's name says so.
     pub created_at: Option<DateTime<Utc>>,
+    /// Files given loose rather than in a zip that are not data files.
+    pub loose: Vec<Original>,
+    /// The entries of Gemini "My Activity" pages.
+    gemini_entries: Vec<String>,
     /// The original names of attachments newer ChatGPT exports store as `<asset id>.dat`.
     stored_asset_names: BTreeMap<String, String>,
 }
@@ -42,6 +46,10 @@ impl Export {
             export.read_file(&path, relative)?;
         }
         export.files.name_stored_assets(&export.stored_asset_names);
+        let gemini_entries = std::mem::take(&mut export.gemini_entries);
+        export
+            .conversations
+            .extend(crate::gemini::conversations(&gemini_entries));
         Ok(export)
     }
 
@@ -51,6 +59,8 @@ impl Export {
                 Some(Source::Claude)
             } else if value.get("mapping").is_some() {
                 Some(Source::ChatGpt)
+            } else if crate::gemini::looks_like(value) {
+                Some(Source::Gemini)
             } else {
                 None
             }
@@ -63,7 +73,7 @@ impl Export {
             )),
             1 => Ok(*sources.first().expect("one source")),
             _ => Err(Error::Invalid(
-                "the given files mix Claude.ai and ChatGPT exports; import them separately".into(),
+                "the given files mix exports from different Sources; import them separately".into(),
             )),
         }
     }
@@ -88,6 +98,9 @@ impl Export {
         match extension.as_deref() {
             Some("zip") => {
                 self.originals.push(original);
+                if let Some(at) = crate::gemini::takeout_time(name) {
+                    self.created_at = self.created_at.max(Some(at));
+                }
                 self.read_zip(path)
             }
             Some("json") if name.starts_with("manifest") => {
@@ -104,12 +117,30 @@ impl Export {
                 let bytes = fs::read(path).at(path)?;
                 self.add_entry(&path.to_string_lossy(), &bytes)
             }
+            Some("html") if may_be_activity_page(&path.to_string_lossy()) => {
+                let page = fs::read_to_string(path).at(path)?;
+                if crate::gemini::is_activity_page(&page) {
+                    self.originals.push(original);
+                    self.gemini_entries
+                        .extend(crate::gemini::page_entries(&page));
+                } else {
+                    self.add_loose(original);
+                }
+                Ok(())
+            }
             _ => {
-                self.files
-                    .offer(&path.to_string_lossy(), Location::Disk(path.to_path_buf()));
+                self.add_loose(original);
                 Ok(())
             }
         }
+    }
+
+    fn add_loose(&mut self, file: Original) {
+        self.files.offer(
+            &file.path.to_string_lossy(),
+            Location::Disk(file.path.clone()),
+        );
+        self.loose.push(file);
     }
 
     fn read_zip(&mut self, path: &Path) -> Result<()> {
@@ -125,6 +156,15 @@ impl Export {
                 continue;
             }
             let name = entry.name().to_string();
+            if name.to_ascii_lowercase().ends_with(".html") && may_be_activity_page(&name) {
+                let mut page = String::new();
+                entry.read_to_string(&mut page).at(path)?;
+                if crate::gemini::is_activity_page(&page) {
+                    self.gemini_entries
+                        .extend(crate::gemini::page_entries(&page));
+                    continue;
+                }
+            }
             if !name.to_ascii_lowercase().ends_with(".json") {
                 self.files.offer(
                     &name,
@@ -176,6 +216,15 @@ impl Export {
         }
         Ok(())
     }
+}
+
+/// Takeout keeps Gemini's activity in `My Activity/Gemini Apps/My Activity.html`,
+/// with the folder's name translated into the account's language.
+fn may_be_activity_page(path: &str) -> bool {
+    let mut parts = path.rsplit(['/', '\\', '!']);
+    let file = parts.next().unwrap_or_default().to_lowercase();
+    let folder = parts.next().unwrap_or_default().to_lowercase();
+    folder.starts_with("gemini") || file.contains("activity")
 }
 
 /// `conversations-000.json`, `conversations-001.json`, …: how newer ChatGPT exports split their conversations.

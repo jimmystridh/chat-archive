@@ -134,7 +134,7 @@ pub fn block_text(thread: &Thread, block: &Block) -> String {
                 call.output.as_deref().unwrap_or_default()
             ),
             Part::Image { caption, .. } => caption.clone().unwrap_or_default(),
-            Part::Attachment { name, text } => {
+            Part::Attachment { name, text, .. } => {
                 format!("{name}\n{}", text.as_deref().unwrap_or_default())
             }
         }
@@ -163,6 +163,7 @@ mod tests {
             Part::Attachment {
                 name: "map.pdf".into(),
                 text: None,
+                path: None,
             },
         ];
         let mut answer = Message::new("a", Role::Assistant, None);

@@ -46,6 +46,12 @@ pub enum Outcome {
 
 type Key = (Source, Kind, String);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Replace {
+    WhenNewer,
+    WhenChanged,
+}
+
 pub struct Archive {
     root: PathBuf,
     index: HashMap<Key, PathBuf>,
@@ -162,6 +168,27 @@ impl Archive {
         readable: &str,
         provenance: &Provenance,
     ) -> Result<Outcome> {
+        self.write(incoming, readable, provenance, Replace::WhenNewer)
+    }
+
+    /// Adds or updates a Conversation that was joined with its stored copy,
+    /// so holds everything that copy did.
+    pub(crate) fn store_joined(
+        &mut self,
+        incoming: &Incoming,
+        readable: &str,
+        provenance: &Provenance,
+    ) -> Result<Outcome> {
+        self.write(incoming, readable, provenance, Replace::WhenChanged)
+    }
+
+    fn write(
+        &mut self,
+        incoming: &Incoming,
+        readable: &str,
+        provenance: &Provenance,
+        replace: Replace,
+    ) -> Result<Outcome> {
         let raw = pretty_json(&incoming.raw)?;
         let content_hash = sha256_hex(&raw);
         let key = (incoming.source, incoming.kind, incoming.id.clone());
@@ -180,10 +207,12 @@ impl Archive {
                 if meta.content_hash == content_hash {
                     return Ok(Outcome::Unchanged);
                 }
-                if !is_newer(
-                    (Some(incoming.updated_at), provenance.exported_at),
-                    (Some(meta.updated_at), meta.exported_at),
-                ) {
+                if replace == Replace::WhenNewer
+                    && !is_newer(
+                        (Some(incoming.updated_at), provenance.exported_at),
+                        (Some(meta.updated_at), meta.exported_at),
+                    )
+                {
                     return Ok(Outcome::KeptNewer);
                 }
                 Outcome::Updated {

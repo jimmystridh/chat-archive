@@ -7,6 +7,7 @@ mod error;
 mod export;
 mod files;
 mod fsutil;
+mod gemini;
 mod import;
 mod json_store;
 mod labels;

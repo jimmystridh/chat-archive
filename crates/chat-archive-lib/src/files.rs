@@ -100,17 +100,29 @@ impl FileRef {
     }
 }
 
-/// Every attachment an Export offers, by asset id.
+/// Every attachment an Export offers, by asset id, and every file by name
+/// (Gemini's Takeout refers to its files by name).
 #[derive(Debug, Default)]
 pub struct FileIndex {
     by_token: BTreeMap<String, FileRef>,
+    by_name: BTreeMap<String, FileRef>,
 }
 
 impl FileIndex {
-    /// Remembers `path` (a full path or zip entry name) if it names an asset id.
+    /// Remembers `path` (a full path or zip entry name) by its name, and by
+    /// the asset id it names, if any.
     pub fn offer(&mut self, path: &str, location: Location) {
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        if name == MISSING_MARKER || name.ends_with(".json") || name.ends_with(".html") {
+        if name == MISSING_MARKER || name.ends_with(".json") {
+            return;
+        }
+        self.by_name
+            .entry(name.to_string())
+            .or_insert_with(|| FileRef {
+                name: name.to_string(),
+                location: location.clone(),
+            });
+        if name.ends_with(".html") {
             return;
         }
         for token in asset_tokens(path) {
@@ -138,6 +150,15 @@ impl FileIndex {
         }
     }
 
+    /// The names of every file offered.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.by_name.keys()
+    }
+
+    fn get(&self, id: &str) -> Option<&FileRef> {
+        self.by_token.get(id).or_else(|| self.by_name.get(id))
+    }
+
     /// Where each asset the index holds will live inside a Conversation's folder.
     pub fn planned<'a>(
         &self,
@@ -145,8 +166,7 @@ impl FileIndex {
     ) -> HashMap<String, String> {
         ids.into_iter()
             .filter_map(|id| {
-                self.by_token
-                    .get(id)
+                self.get(id)
                     .map(|file| (id.clone(), relative_path(id, &file.name)))
             })
             .collect()
@@ -160,7 +180,7 @@ impl FileIndex {
     ) -> Result<usize> {
         let mut copied = 0;
         for id in ids {
-            let Some(file) = self.by_token.get(id) else {
+            let Some(file) = self.get(id) else {
                 continue;
             };
             let target = conversation_dir.join(relative_path(id, &file.name));

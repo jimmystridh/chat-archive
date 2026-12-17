@@ -47,10 +47,13 @@ pub enum Part {
         path: Option<String>,
         caption: Option<String>,
     },
-    /// A document the user attached; `text` is what the Source extracted from it.
+    /// A document the user attached; `text` is what the Source extracted from
+    /// it, and `path` where the file itself is, relative to the Conversation's
+    /// folder, when the Export held it.
     Attachment {
         name: String,
         text: Option<String>,
+        path: Option<String>,
     },
     Notice(String),
 }
@@ -117,6 +120,7 @@ impl Role {
             (Role::User, _) => "You",
             (Role::Assistant, crate::Source::Claude) => "Claude",
             (Role::Assistant, crate::Source::ChatGpt) => "ChatGPT",
+            (Role::Assistant, crate::Source::Gemini) => "Gemini",
         }
     }
 }
@@ -184,11 +188,21 @@ fn part_markdown(part: &Part) -> Option<String> {
         Part::Attachment {
             name,
             text: Some(text),
+            ..
         } => details(
             &format!("📎 {name}"),
             &fenced("", &truncated(text, ATTACHMENT_LIMIT)),
         ),
-        Part::Attachment { name, text: None } => {
+        Part::Attachment {
+            name,
+            text: None,
+            path: Some(path),
+        } => format!("📎 [{}](<{path}>)", name.replace(['[', ']'], " ")),
+        Part::Attachment {
+            name,
+            text: None,
+            path: None,
+        } => {
             format!("_📎 {name} (the file itself is not in the export)_")
         }
         Part::Notice(text) => format!("_{}_", text.trim()),

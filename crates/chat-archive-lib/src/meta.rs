@@ -10,15 +10,17 @@ pub enum Source {
     Claude,
     #[serde(rename = "chatgpt")]
     ChatGpt,
+    Gemini,
 }
 
 impl Source {
-    pub const ALL: [Source; 2] = [Source::Claude, Source::ChatGpt];
+    pub const ALL: [Source; 3] = [Source::Claude, Source::ChatGpt, Source::Gemini];
 
     pub fn dir_name(self) -> &'static str {
         match self {
             Source::Claude => "claude",
             Source::ChatGpt => "chatgpt",
+            Source::Gemini => "gemini",
         }
     }
 
@@ -26,6 +28,7 @@ impl Source {
         match self {
             Source::Claude => "Claude.ai",
             Source::ChatGpt => "ChatGPT",
+            Source::Gemini => "Gemini",
         }
     }
 }

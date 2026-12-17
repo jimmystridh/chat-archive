@@ -24,6 +24,11 @@ When asked whether it belonged inside agent-history, they said "maybe this shoul
 - **Semantic search** reuses agent-history's local model, opt-in and local only (ADR 0003).
 - **CLI and agent use** (14 December): "do we have clis for accessing this archive?" led to `ca list/show/star/label/similar/themes/corpus` with JSON output and short ids, and the `chat-archive` skill. The user's goal: "have my agent go through all my chat history and find themes, or ideas, or just analyze". That's the `themes` → `corpus` → one-reader-per-batch workflow in `skills/chat-archive/references/analysis.md`.
 
+- **Gemini** (17 December): "add support for gemini export", from a Google Takeout of *My Activity → Gemini Apps*.
+  - Takeout has no conversation data, only an HTML activity log. Entries are grouped by the chat link each one carries; Canvases carry none, so each is its own Conversation.
+  - Google deletes old Gemini activity, so re-imports join entries instead of replacing the Conversation.
+  - Takeout does not say which entry made a generated image unless that entry also uploaded a file. In the first Takeout, about 300 generated images could not be placed. They stay in the kept zip, and the Readable copy notes them.
+
 ## Imports so far
 
 | Source | What | Notes |

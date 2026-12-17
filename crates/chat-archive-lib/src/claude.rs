@@ -178,6 +178,7 @@ fn add_parts(message: &Value, out: &mut Message) {
         out.parts.push(Part::Attachment {
             name: name.to_string(),
             text,
+            path: None,
         });
     }
     for file in message

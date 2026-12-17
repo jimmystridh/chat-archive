@@ -669,7 +669,7 @@ mod tests {
         };
         assert_eq!(form.labels.len(), labels_before - 1);
         assert_eq!(form.confirm_delete, None);
-        assert_eq!(listed(&rt).len(), 13, "the conversations stay");
+        assert_eq!(listed(&rt).len(), 16, "the conversations stay");
     }
 
     #[test]

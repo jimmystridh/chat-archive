@@ -12,6 +12,7 @@ pub const SCENES: &[Scene] = &[
     ("list", |_| {}),
     ("claude", claude),
     ("chatgpt", |s| open(s, "Rita en ekorre")),
+    ("gemini", |s| open(s, "Which trains go")),
     ("palette", palette),
     ("settings", |s| {
         #[cfg(semantic)]

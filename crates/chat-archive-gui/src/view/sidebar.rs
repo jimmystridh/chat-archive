@@ -296,4 +296,5 @@ fn source_filter(current: Option<Source>, k: &Kit) -> El {
         .child(segment("All", "all", None))
         .child(segment("Claude", "claude", Some(Source::Claude)))
         .child(segment("ChatGPT", "chatgpt", Some(Source::ChatGpt)))
+        .child(segment("Gemini", "gemini", Some(Source::Gemini)))
 }

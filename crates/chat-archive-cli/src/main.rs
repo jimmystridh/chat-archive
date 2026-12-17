@@ -39,7 +39,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Import an Export: a folder of zips, a zip, or a conversations.json. Creates the Archive if needed.
+    /// Import an Export: a folder of zips, a zip, a conversations.json, or a Google Takeout of Gemini activity. Creates the Archive if needed.
     Import {
         #[arg(required = true)]
         paths: Vec<PathBuf>,

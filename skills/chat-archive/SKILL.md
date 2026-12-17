@@ -1,11 +1,11 @@
 ---
 name: chat-archive
-description: Find, read, tag and analyse the user's archived Claude.ai and ChatGPT web conversations with the `ca` CLI. Use when the user asks about their chat history or past chats ("what did I ask ChatGPT about X", "find the chat where…", "the conversation about…"), wants chats starred or labelled, wants a new Claude.ai or ChatGPT export imported, or wants their chat history analysed: themes, recurring ideas, interests over time, unfinished projects, a "what have I been thinking about" review. Not for coding-agent sessions (Claude Code, Codex…): those are the agent-history skill.
+description: Find, read, tag and analyse the user's archived Claude.ai, ChatGPT and Gemini web conversations with the `ca` CLI. Use when the user asks about their chat history or past chats ("what did I ask ChatGPT about X", "find the chat where…", "the conversation about…"), wants chats starred or labelled, wants a new Claude.ai, ChatGPT or Gemini (Google Takeout) export imported, or wants their chat history analysed: themes, recurring ideas, interests over time, unfinished projects, a "what have I been thinking about" review. Not for coding-agent sessions (Claude Code, Codex…): those are the agent-history skill.
 ---
 
 # Chat archive (`ca`)
 
-The user keeps every Claude.ai and ChatGPT conversation in a plain-folder
+The user keeps every Claude.ai, ChatGPT and Gemini conversation in a plain-folder
 archive, read and changed with `ca`. The archive location is configured;
 never pass `--archive` unless the user names another one.
 
@@ -69,7 +69,7 @@ conversations before answering.
 ## Importing a new export
 
 ```bash
-ca import ~/Downloads/<export>.zip          # a zip, a folder of zips, or conversations.json
+ca import ~/Downloads/<export>.zip          # a zip, a folder of zips, conversations.json, or a Google Takeout
 ca import <export> --label work             # tag every conversation in it
 ```
 

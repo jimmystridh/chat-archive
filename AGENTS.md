@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for AI agents (and people) working on `chat-archive`: a permanent, plain-folder archive of the user's Claude.ai and ChatGPT web conversations, with the `ca` CLI and the `Chat Archive.app` desktop browser.
+Guidance for AI agents (and people) working on `chat-archive`: a permanent, plain-folder archive of the user's Claude.ai, ChatGPT and Gemini web conversations, with the `ca` CLI and the `Chat Archive.app` desktop browser.
 
 Read these first:
 
@@ -20,10 +20,10 @@ This repo was started from a copy of agent-history's desktop app (branch `feat/d
 ```
 crates/chat-archive-lib/src/
   archive.rs      Opening an Archive; its local data dir (~/.local/share/chat-archive/<hash of path>/)
-  export.rs       Reading an Export: zips, folders, manifests, old and new ChatGPT layouts
-  claude.rs chatgpt.rs   Source formats → Thread (messages, branches, attachments)
+  export.rs       Reading an Export: zips, folders, manifests, old and new ChatGPT layouts, Google Takeout
+  claude.rs chatgpt.rs gemini.rs   Source formats → Thread (messages, branches, attachments)
   import.rs       Idempotent import: match by id, newer wins, keep originals in _exports/
-  files.rs        Attachments, including ChatGPT's .dat assets (named from the export or by sniffing)
+  files.rs        Attachments: ChatGPT's by asset id (.dat assets named from the export or by sniffing), Gemini's by file name
   naming.rs meta.rs markdown.rs thread.rs   Folder names, meta.json, the Readable copy
   search.rs       FTS5 word index, kept outside the Archive
   semantic/       Opt-in local embeddings, hybrid ranking, themes (k-means over conversation vectors)

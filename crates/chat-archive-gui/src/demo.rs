@@ -1,7 +1,7 @@
-//! The demo Archive `--demo` opens: Claude.ai and ChatGPT exports written in
-//! their own formats, imported with `chat_archive_lib::import` at a fixed
-//! clock, then given Labels and Stars. Swedish and English, images (one not
-//! saved), hidden Branches, thinking, tool calls and attachments.
+//! The demo Archive `--demo` opens: Claude.ai, ChatGPT and Gemini exports
+//! written in their own formats, imported with `chat_archive_lib::import` at a
+//! fixed clock, then given Labels and Stars. Swedish and English, images (some
+//! not saved), hidden Branches, thinking, tool calls, attachments and a Canvas.
 
 use std::fs;
 use std::io;
@@ -29,6 +29,7 @@ pub fn build(dir: &Path) -> io::Result<PathBuf> {
     let root = dir.join(ARCHIVE_NAME);
     let claude = dir.join("exports/claude-export");
     let chatgpt = dir.join("exports/chatgpt-export");
+    let gemini = dir.join("exports/Takeout");
     write_json(&claude.join("conversations.json"), &claude_conversations())?;
     write_json(
         &claude.join("design_chats/landing-page.json"),
@@ -47,9 +48,11 @@ pub fn build(dir: &Path) -> io::Result<PathBuf> {
         harbour_pixel,
     )?;
 
+    write_gemini_takeout(&gemini)?;
+
     let mut archive = Archive::create(&root).map_err(io::Error::other)?;
     let now = at(0);
-    for export in [claude, chatgpt] {
+    for export in [claude, chatgpt, gemini] {
         chat_archive_lib::import(&mut archive, &[export], now).map_err(io::Error::other)?;
     }
     for (source, id, names) in LABELLED {
@@ -82,6 +85,8 @@ const RENAME: &str = "aad07b0d-94f8-45c7-93ea-f2b617de239a";
 const SOURDOUGH: &str = "abe18c1e-a509-46d8-a4fb-03c728ef34ab";
 const BUDGET: &str = "acf29d2f-b61a-47e9-b50c-14d839f045bc";
 const HIKING: &str = "ad03ae30-c72b-48fa-861d-25e94a0156cd";
+const FIKA: &str = "3f1c9a7b2e4d6c80";
+const OSLO: &str = "8a2e5d0c71b94f36";
 
 const LABELLED: &[(Source, &str, &[&str])] = &[
     (Source::Claude, GOTLAND, &["resor"]),
@@ -783,6 +788,91 @@ fn chatgpt_conversations() -> Value {
     ])
 }
 
+// ----- Gemini -----
+
+/// Takeout names an entry's files `<name>-<these digits>.<ext>`.
+const FIKA_FILES: &str = "5e0f2b8c41a7d396";
+const OSLO_FILES: &str = "c08d2e6a9b134f75";
+
+/// A Google Takeout of Gemini's activity: the "My Activity" page, newest
+/// entry first, with the files beside it.
+fn write_gemini_takeout(dir: &Path) -> io::Result<()> {
+    let folder = dir.join("My Activity/Gemini Apps");
+    let entries = [
+        gemini_entry(
+            "Prompted\u{a0}And which is cheapest?",
+            2 * DAY,
+            "<p>The <strong>morning train</strong> via Halden, booked a few weeks ahead.</p>",
+            Some(OSLO),
+        ),
+        gemini_entry(
+            "Created Gemini Canvas titled\u{a0}Packlista för Oslo<br># Packlista\n\n- Pass\n- Laddare\n- Regnjacka",
+            2 * DAY + 4 * MINUTE,
+            "",
+            None,
+        ),
+        gemini_entry(
+            &format!(
+                "Prompted\u{a0}Which trains go from Göteborg to Oslo? Here is last year&#39;s timetable.<br>Attached 1 file.<br>-\u{a0}\u{a0}<a href=\"tidtabell-{OSLO_FILES}.pdf\">tidtabell.pdf</a>"
+            ),
+            2 * DAY + 6 * MINUTE,
+            "<p>Two direct trains a day, and more with a change in Halden:</p>\n<table><thead><tr><th>Leaves</th><th>Arrives</th><th>Change</th></tr></thead><tbody><tr><td>06:40</td><td>10:28</td><td>Halden</td></tr><tr><td>10:15</td><td>13:50</td><td>none</td></tr></tbody></table>",
+            Some(OSLO),
+        ),
+        gemini_entry("Gave feedback: Good response", 5 * DAY, "", None),
+        gemini_entry(
+            "Prompted\u{a0}Lägg till en kanelbulle på bordet<br>1 generated image.",
+            5 * DAY + 2 * MINUTE,
+            "<p>Här är bilden med en kanelbulle bredvid koppen.</p>",
+            Some(FIKA),
+        ),
+        gemini_entry(
+            &format!(
+                "Prompted\u{a0}Måla om min skiss av en fikapaus som akvarell<br>1 generated image.<br>Attached 1 file.<br>-\u{a0}\u{a0}<a href=\"skiss-{FIKA_FILES}.png\">skiss.png</a>"
+            ),
+            5 * DAY + 3 * MINUTE,
+            "<p>Här är din skiss som en mjuk akvarell:</p>",
+            Some(FIKA),
+        ),
+    ];
+    fs::create_dir_all(&folder)?;
+    fs::write(
+        folder.join("My Activity.html"),
+        format!(
+            "<html><head><title>My Activity History</title></head><body><div class=\"mdl-grid\">{}</div></body></html>",
+            entries.concat()
+        ),
+    )?;
+    write_png(
+        &folder.join(format!("skiss-{FIKA_FILES}.png")),
+        sketch_pixel,
+    )?;
+    write_png(
+        &folder.join(format!("watermarked_img_4207-{FIKA_FILES}.png")),
+        watercolour_pixel,
+    )?;
+    fs::write(
+        folder.join(format!("tidtabell-{OSLO_FILES}.pdf")),
+        b"%PDF-1.4\n% demo timetable\n",
+    )
+}
+
+fn gemini_entry(head: &str, ago: i64, response: &str, chat: Option<&str>) -> String {
+    let when = at(ago).format("%-d %b %Y, %H:%M:%S UTC");
+    let details = chat.map_or(String::new(), |id| {
+        let url = format!("https://gemini.google.com/app/{id}");
+        format!("<b>Details:</b><br>&emsp;{url}: <a href=\"{url}\">{url}</a><br>")
+    });
+    format!(
+        "<div class=\"outer-cell mdl-cell mdl-cell--12-col mdl-shadow--2dp\"><div class=\"mdl-grid\">\
+         <div class=\"header-cell mdl-cell mdl-cell--12-col\"><p class=\"mdl-typography--title\">Gemini Apps<br></p></div>\
+         <div class=\"content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1\">{head}<br>{when}<br>{response}</div>\
+         <div class=\"content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1 mdl-typography--text-right\"></div>\
+         <div class=\"content-cell mdl-cell mdl-cell--12-col mdl-typography--caption\"><b>Products:</b><br>&emsp;Gemini Apps<br>{details}\
+         <b>Why is this here?</b><br>&emsp;Gemini Apps Activity was on.</div></div></div>"
+    )
+}
+
 // ----- files -----
 
 fn write_json(path: &Path, value: &Value) -> io::Result<()> {
@@ -835,6 +925,34 @@ fn disc(u: f32, v: f32, cx: f32, cy: f32, r: f32) -> f32 {
 fn ellipse(u: f32, v: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
     let d = ((u - cx) / rx).powi(2) + ((v - cy) / ry).powi(2);
     ((1.0 - d) * 40.0).clamp(0.0, 1.0)
+}
+
+/// A cup on a table, drawn in pencil.
+fn sketch_pixel(u: f32, v: f32) -> [u8; 3] {
+    let paper = [246.0, 244.0, 238.0];
+    let pencil = [70.0, 70.0, 76.0];
+    let cup = ellipse(u, v, 0.5, 0.55, 0.18, 0.16) - ellipse(u, v, 0.5, 0.55, 0.165, 0.145);
+    let handle = disc(u, v, 0.7, 0.55, 0.06) - disc(u, v, 0.7, 0.55, 0.045);
+    let table = if (v - 0.74).abs() < 0.004 { 1.0 } else { 0.0 };
+    rgb(mix(paper, pencil, cup.max(handle).max(table).max(0.0)))
+}
+
+/// The same cup in watercolour, steam rising.
+fn watercolour_pixel(u: f32, v: f32) -> [u8; 3] {
+    let wash = mix(
+        [250.0, 228.0, 200.0],
+        [214.0, 232.0, 238.0],
+        v + (u * 9.0).sin() * 0.04,
+    );
+    let table = if v > 0.74 { 1.0 } else { 0.0 };
+    let mut c = mix(wash, [176.0, 120.0, 84.0], table * 0.8);
+    let cup = ellipse(u, v, 0.5, 0.55, 0.18, 0.16).max(disc(u, v, 0.7, 0.55, 0.06));
+    c = mix(c, [72.0, 132.0, 170.0], cup * 0.85);
+    let coffee = ellipse(u, v, 0.5, 0.45, 0.15, 0.04);
+    c = mix(c, [96.0, 60.0, 40.0], coffee);
+    let steam = ((v * 30.0 + (u * 20.0).sin() * 2.0).sin() * 0.5 + 0.5)
+        * ellipse(u, v, 0.5, 0.28, 0.08, 0.14);
+    rgb(mix(c, [255.0, 255.0, 255.0], steam * 0.6))
 }
 
 /// A flat pastel squirrel beside a shelf and a few hex bolts.
@@ -901,12 +1019,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_demo_archive_has_both_sources_images_labels_and_stars() {
+    fn the_demo_archive_has_every_source_images_labels_and_stars() {
         let dir = tempfile::tempdir().unwrap();
         let root = build(dir.path()).unwrap();
         let archive = Archive::open(&root).unwrap();
         let conversations = archive.conversations().unwrap();
-        assert_eq!(conversations.len(), 13);
+        assert_eq!(conversations.len(), 16);
         let squirrel = conversations
             .iter()
             .find(|c| c.meta.id == SQUIRREL)
@@ -930,5 +1048,32 @@ mod tests {
         assert_eq!(images[1], None, "the watercolour was not in the export");
         assert_eq!(archive.stars().read().len(), 2);
         assert_eq!(archive.labels().read().count("resor"), 3);
+    }
+
+    #[test]
+    fn the_gemini_takeout_links_uploads_generated_images_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = build(dir.path()).unwrap();
+        let archive = Archive::open(&root).unwrap();
+        let conversations = archive.conversations().unwrap();
+        let fika = conversations.iter().find(|c| c.meta.id == FIKA).unwrap();
+        let (_, thread) = chat_archive_lib::load_thread(fika).unwrap();
+        let parts: Vec<_> = thread.messages.iter().flat_map(|m| &m.parts).collect();
+        let saved_images = parts
+            .iter()
+            .filter(|part| matches!(part, chat_archive_lib::Part::Image { path: Some(path), .. } if fika.dir.join(path).is_file()))
+            .count();
+        assert_eq!(saved_images, 2, "the sketch and the watercolour");
+        assert!(
+            parts
+                .iter()
+                .any(|part| matches!(part, chat_archive_lib::Part::Notice(_))),
+            "the cinnamon bun image is not in the export"
+        );
+        let canvases = conversations
+            .iter()
+            .filter(|c| c.meta.source == Source::Gemini && c.meta.id.starts_with("canvas-"))
+            .count();
+        assert_eq!(canvases, 1);
     }
 }

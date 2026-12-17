@@ -25,6 +25,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
 tokenizers = { version = "0.23", optional = true, default-features = false, features = ["fancy-regex"] }
 ureq = { version = "2.12", optional = true }
+htmd = "0.8"
 
 [dev-dependencies]
 tempfile = "3.12"

@@ -13,6 +13,7 @@ use crate::error::{IoContext, Result};
 use crate::export::{Export, Original};
 use crate::files::saved_in;
 use crate::fsutil::{child_dirs, pretty_json, read_json, sha256_hex, write_atomic};
+use crate::gemini;
 use crate::meta::{Incoming, Kind, Provenance, Source, is_newer};
 use crate::naming;
 use crate::thread::Thread;
@@ -70,6 +71,7 @@ pub fn readable_copy(incoming: &Incoming, files: &HashMap<String, String>) -> St
     match incoming.source {
         Source::Claude => claude::render(incoming),
         Source::ChatGpt => chatgpt::render(incoming, files),
+        Source::Gemini => gemini::render(incoming, files),
     }
 }
 
@@ -77,14 +79,42 @@ pub fn parse(source: Source, kind: Kind, raw: Value) -> Result<Incoming> {
     match source {
         Source::Claude => claude::parse(raw, kind),
         Source::ChatGpt => chatgpt::parse(raw),
+        Source::Gemini => gemini::parse(raw),
     }
 }
 
-fn attachment_ids(incoming: &Incoming) -> BTreeSet<String> {
+/// The attachments a Conversation shows; `available` names the files that
+/// could be them, for Sources that refer to files by name.
+fn attachment_ids(incoming: &Incoming, available: &BTreeSet<String>) -> BTreeSet<String> {
     match incoming.source {
         Source::Claude => BTreeSet::new(),
         Source::ChatGpt => chatgpt::asset_ids(&incoming.raw),
+        Source::Gemini => gemini::file_ids(&incoming.raw, available),
     }
+}
+
+/// Gemini's Exports only hold recent activity, so a Gemini Conversation
+/// already in the Archive is joined with the incoming copy rather than
+/// replaced by it; the joined copy then holds everything either had.
+fn joined_with_stored(
+    incoming: Incoming,
+    stored_dir: &Path,
+    provenance: &Provenance,
+) -> Result<(Incoming, Provenance)> {
+    let meta: crate::Meta = read_json(&stored_dir.join(META_FILE))?;
+    let stored: Value = read_json(&stored_dir.join(RAW_FILE))?;
+    let incoming_is_later = provenance.exported_at >= meta.exported_at;
+    let (joined, provenance) = if incoming_is_later {
+        (gemini::merge(&stored, &incoming.raw), provenance.clone())
+    } else {
+        let kept = Provenance {
+            exported_at: meta.exported_at,
+            imported_from: meta.imported_from,
+            imported_at: provenance.imported_at,
+        };
+        (gemini::merge(&incoming.raw, &stored), kept)
+    };
+    Ok((gemini::parse(joined)?, provenance))
 }
 
 pub fn import(
@@ -131,21 +161,36 @@ pub fn import(
         attachments_copied: 0,
         conversation_ids: Vec::new(),
     };
-    for conversation in &incoming {
-        let attachments = attachment_ids(conversation);
+    let named_files: BTreeSet<String> = match source {
+        Source::Gemini => export.files.names().cloned().collect(),
+        Source::Claude | Source::ChatGpt => BTreeSet::new(),
+    };
+    let mut used_files = BTreeSet::new();
+    for conversation in incoming {
         let existing = archive.dir_of(conversation.source, conversation.kind, &conversation.id);
+        let (conversation, provenance) = match &existing {
+            Some(dir) if source == Source::Gemini => {
+                joined_with_stored(conversation, dir, &provenance)?
+            }
+            _ => (conversation, provenance.clone()),
+        };
         let mut files = existing.map(|dir| saved_in(&dir)).unwrap_or_default();
+        let mut available = named_files.clone();
+        available.extend(files.keys().cloned());
+        let attachments = attachment_ids(&conversation, &available);
         files.extend(export.files.planned(&attachments));
-        let outcome = archive.store(
-            conversation,
-            &readable_copy(conversation, &files),
-            &provenance,
-        )?;
+        let readable = readable_copy(&conversation, &files);
+        let outcome = if source == Source::Gemini {
+            archive.store_joined(&conversation, &readable, &provenance)?
+        } else {
+            archive.store(&conversation, &readable, &provenance)?
+        };
         let dir = archive
             .dir_of(conversation.source, conversation.kind, &conversation.id)
             .expect("a stored conversation has a folder");
         let copied = export.files.copy_into(&attachments, &dir)?;
         report.attachments_copied += copied;
+        used_files.extend(attachments);
         if copied > 0 && matches!(outcome, Outcome::Unchanged | Outcome::KeptNewer) {
             rerender_one(&dir, conversation.source, conversation.kind)?;
         }
@@ -156,6 +201,9 @@ pub fn import(
         report
             .conversation_ids
             .push((conversation.source, conversation.id.clone()));
+    }
+    if source == Source::Gemini {
+        report.originals_copied += keep_unused_files(archive, &export.loose, &used_files, &label)?;
     }
     let project_names =
         store_projects(archive, &export.projects, &provenance, &mut report.projects)?;
@@ -176,6 +224,7 @@ pub fn load_thread(stored: &Stored) -> Result<(Incoming, Thread)> {
     let thread = match incoming.source {
         Source::Claude => claude::thread(&incoming),
         Source::ChatGpt => chatgpt::thread(&incoming, &saved_in(&stored.dir)),
+        Source::Gemini => gemini::thread(&incoming, &saved_in(&stored.dir)),
     };
     Ok((incoming, thread))
 }
@@ -239,6 +288,31 @@ fn keep_originals(archive: &Archive, originals: &[Original], target: &Path) -> R
         }
     }
     Ok(copied)
+}
+
+/// Gemini's Takeout names neither the chat nor the entry that some of its
+/// files (mostly generated images) belong to. Those given loose are kept with
+/// the Export, so that nothing it held is lost; a zip is kept whole anyway.
+fn keep_unused_files(
+    archive: &Archive,
+    loose: &[Original],
+    used: &BTreeSet<String>,
+    label: &str,
+) -> Result<usize> {
+    let unused: Vec<Original> = loose
+        .iter()
+        .filter(|file| {
+            file.relative
+                .file_name()
+                .is_some_and(|name| !used.contains(&*name.to_string_lossy()))
+        })
+        .cloned()
+        .collect();
+    keep_originals(
+        archive,
+        &unused,
+        &archive.exports_dir(Source::Gemini, label),
+    )
 }
 
 fn numbered(name: &str, attempt: usize) -> String {
@@ -604,6 +678,45 @@ mod tests {
             fs::read_to_string(dir.join("docs/packlista (2).md")).unwrap(),
             "- pass"
         );
+    }
+
+    #[test]
+    fn gemini_imports_join_so_activity_google_deleted_stays_whatever_the_order() {
+        use crate::gemini::tests::{entry, page};
+        let chat = Some("3b9e6c2f0a5d8e41");
+        let first = entry(
+            "Prompted\u{a0}plan a trip<br>14 Mar 2025, 09:12:03 CET<br><p>Day 1</p>",
+            chat,
+        );
+        let second = entry(
+            "Prompted\u{a0}and back?<br>20 Mar 2025, 10:00:00 CET<br><p>Evening ferry</p>",
+            chat,
+        );
+        let inputs = tempfile::tempdir().unwrap();
+        let takeout = |name: &str, entries: &[String]| {
+            let folder = inputs.path().join(name).join("Gemini Apps");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("My Activity.html"), page(entries)).unwrap();
+            inputs.path().join(name)
+        };
+        let older = takeout("older", std::slice::from_ref(&first));
+        let newer = takeout("newer", std::slice::from_ref(&second));
+
+        for order in [[&older, &newer], [&newer, &older]] {
+            let root = tempfile::tempdir().unwrap();
+            let mut archive = Archive::create(root.path()).unwrap();
+            for export in order {
+                import(&mut archive, std::slice::from_ref(export), now()).unwrap();
+            }
+            let again = import(&mut archive, std::slice::from_ref(order[1]), now()).unwrap();
+
+            assert_eq!(again.conversations.unchanged, 1);
+            let stored = archive.conversations().unwrap();
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0].meta.title, "plan a trip");
+            let readable = fs::read_to_string(stored[0].readable_path()).unwrap();
+            assert!(readable.contains("Day 1") && readable.contains("Evening ferry"));
+        }
     }
 
     #[test]

@@ -146,6 +146,7 @@ mod tests {
                     Part::Attachment {
                         name: "tidtabell.pdf".into(),
                         text: Some("Avgång 07.25".into()),
+                        path: None,
                     },
                 ],
             ),

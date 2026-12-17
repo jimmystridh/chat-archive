@@ -9,7 +9,7 @@ The folder that holds every archived conversation, project and memory, plus the 
 _Avoid_: backup, vault, library
 
 **Source**:
-The service a conversation was held in: **ChatGPT** or **Claude.ai**. Coding agents (Claude Code, Codex, …) are not sources; they belong to agent-history.
+The service a conversation was held in: **ChatGPT**, **Claude.ai** or **Gemini**. Coding agents (Claude Code, Codex, …) are not sources; they belong to agent-history.
 _Avoid_: provider, harness, platform
 
 **Conversation**:
@@ -23,8 +23,8 @@ One turn in a **Conversation**, written by the user or the assistant. A Message 
 One path through a Conversation whose Messages were edited or regenerated. The **Current branch** is the one the Source showed last; it is what the readable copy shows.
 
 **Export**:
-A bundle of data a Source hands out on request (zip files, a manifest of download links). Exports are kept unchanged in the Archive as evidence.
-_Avoid_: dump, takeout
+A bundle of data a Source hands out on request (zip files, a manifest of download links; for Gemini, a Google Takeout of its activity). Exports are kept unchanged in the Archive as evidence.
+_Avoid_: dump, takeout (except for Google Takeout itself)
 
 **Import**:
 Reading an Export (or a synced Conversation) into the Archive. Importing the same Conversation again updates it in place; it never creates a duplicate.
@@ -32,6 +32,9 @@ Reading an Export (or a synced Conversation) into the Archive. Importing the sam
 **Readable copy**:
 The Markdown rendering of a Conversation, regenerated from its raw data whenever the renderer changes. Never edited by hand.
 _Avoid_: transcript (agent-history's term), export
+
+**Canvas**:
+A document or app Gemini wrote in its Canvas. Google's Export does not say which chat a Canvas came from, so each one is a Conversation of its own.
 
 **Claude project**:
 A Claude.ai workspace with instructions and documents that Conversations can belong to. Not a code repository.

@@ -163,11 +163,12 @@ fn footer(s: &App, k: &'static Kit) -> El {
         .child(right)
 }
 
-/// The Source's mark: Anthropic's or OpenAI's logo.
+/// The Source's mark: Anthropic's, OpenAI's or Google's logo.
 pub fn source_mark(source: Source, size: f32, k: &Kit) -> El {
     let provider = match source {
         Source::Claude => "anthropic",
         Source::ChatGpt => "openai",
+        Source::Gemini => "google",
     };
     match provider_icons::named(provider) {
         Some(mark) => icon(mark, size).color(k.c.icon_base),

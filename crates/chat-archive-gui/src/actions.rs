@@ -28,10 +28,13 @@ pub fn open_conversation_menu(
 }
 
 /// The link to a Conversation in its Source; it may no longer exist there.
+/// Gemini's export gives no link to a Canvas, only to Gemini itself.
 pub fn source_url(key: &ConversationKey) -> String {
     match key.source {
         Source::Claude => format!("https://claude.ai/chat/{}", key.id),
         Source::ChatGpt => format!("https://chatgpt.com/c/{}", key.id),
+        Source::Gemini if key.id.starts_with("canvas-") => "https://gemini.google.com/".into(),
+        Source::Gemini => format!("https://gemini.google.com/app/{}", key.id),
     }
 }
 
