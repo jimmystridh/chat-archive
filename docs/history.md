@@ -35,6 +35,7 @@ When asked whether it belonged inside agent-history, they said "maybe this shoul
 |---|---|---|
 | Claude.ai | 3,245 conversations, 7 design chats (2023-07 – 2026-08), projects, memories | Several exports; some labelled `work` |
 | ChatGPT | 6,001 conversations (2022-12 – 2026-12-10) | The old archive, the 2023 export, and a fresh export on 14 December |
+| Gemini | 524 conversations, 30 of them Canvases (2025-08 – 2026-12-09) | A Google Takeout from 10 December, imported on 17 December, unlabelled; the zip is kept whole in `_exports/gemini/2026-12-10/` |
 
 **The 14 December ChatGPT export uses a newer layout**: `conversations-000.json` … `-038.json`, attachments as `<asset id>.dat`, and `conversation_asset_file_names.json` mapping them to names.
 - Attachments without a name get their extension sniffed from the file's contents.
@@ -45,8 +46,7 @@ The old archive folder, its scripts and the old exports were removed after check
 
 ## Installed
 
-- `/Applications/Chat Archive.app`, built at `3cae85d`. It predates the newer ChatGPT layout support and the CLI work; rebuild when convenient.
-- `~/.local/bin/ca` (latest).
+- `/Applications/Chat Archive.app` and `~/.local/bin/ca`, both built at `5367157` (Gemini support).
 - The skill is linked into `~/.claude/skills/chat-archive` and `~/.agents/skills/chat-archive`.
 
 ## Plan going forward
@@ -70,5 +70,4 @@ In the order proposed to the user:
 ## Open items
 
 - Choose the personal cloud destination (above).
-- Rebuild and reinstall `Chat Archive.app`.
 - Theme numbers from `ca themes` change after every import or embedding run. Save a theme's members to a file before acting on them.
